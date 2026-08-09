@@ -1,5 +1,6 @@
 import * as pdfjsLib from './vendor/pdfjs/pdf.mjs';
 import {
+  documentYForPageMetric,
   metricForDocumentY,
   pageRatioForMetric,
   readAheadPageNumbers,
@@ -172,6 +173,7 @@ document.addEventListener('pointercancel', finishTextSelectionDrag, true);
 document.addEventListener('reader-reading-mode-change', scheduleZoomRefresh);
 document.addEventListener('reader-side-note-layout-change', handleReaderSideNoteLayoutChange);
 document.addEventListener('reader-pdf-ensure-page', handleReaderPdfEnsurePage);
+document.addEventListener('reader-pdf-highlight-overview-request', handleReaderPdfHighlightOverviewRequest);
 document.addEventListener('reader-pdf-restore-view-state', handleReaderPdfRestoreViewState);
 document.addEventListener('visibilitychange', handleViewerVisibilityChange);
 window.addEventListener('pagehide', () => suspendPdfViewer('pagehide'));
@@ -1114,6 +1116,7 @@ function rebuildPageMetrics() {
     baseHeights: pageBaseHeights
   });
   syncPdfFindIndexGeometry();
+  document.dispatchEvent(new CustomEvent('pdf-page-metrics-change'));
 }
 
 function schedulePageControlsSync() {
@@ -1959,6 +1962,16 @@ function visiblePageState() {
     pageIndex: metric.pageIndex,
     ratio: pageRatioForMetric(metric, probeDocumentY)
   };
+}
+
+function handleReaderPdfHighlightOverviewRequest(event) {
+  const detail = event.detail;
+  if (!detail || !Array.isArray(detail.targets)) return;
+  detail.documentYs = detail.targets.map((target) => {
+    const pageIndex = Number(target?.pageIndex);
+    if (!Number.isInteger(pageIndex) || pageIndex < 0) return null;
+    return documentYForPageMetric(pageMetrics[pageIndex], target?.ratio);
+  });
 }
 
 function toggleHorizontalPanLock() {

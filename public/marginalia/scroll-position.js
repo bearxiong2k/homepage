@@ -33,6 +33,27 @@ export function pageRatioForMetric(metric, documentY) {
   return clamp((y - top) / height, 0, 1);
 }
 
+export function documentYForPageMetric(metric, ratio) {
+  if (metric?.top == null || metric?.height == null) return null;
+  const top = numberOrNull(metric?.top);
+  const height = numberOrNull(metric?.height);
+  if (top == null || height == null || height < 0) return null;
+  return top + height * clamp(Number(ratio) || 0, 0, 1);
+}
+
+export function globalScrollMarkerTop(documentY, scrollHeight, trackHeight, markerHeight = 2) {
+  if (documentY == null || scrollHeight == null || trackHeight == null) return null;
+  const y = numberOrNull(documentY);
+  const contentHeight = numberOrNull(scrollHeight);
+  const viewportHeight = numberOrNull(trackHeight);
+  const lineHeight = Math.max(0, numberOrNull(markerHeight) ?? 0);
+  if (y == null || contentHeight == null || contentHeight <= 0 || viewportHeight == null || viewportHeight <= 0) {
+    return null;
+  }
+  const available = Math.max(0, viewportHeight - lineHeight);
+  return clamp(y / contentHeight, 0, 1) * available;
+}
+
 export function scrollYForPageMetric(metric, ratio, viewportHeight, viewportRatio = 0.35) {
   const top = numberOrNull(metric?.top);
   const height = numberOrNull(metric?.height);

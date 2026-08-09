@@ -767,6 +767,31 @@ body.has-pinned-note .notes-tab-arrow {
   visibility: hidden;
 }
 
+.highlight-overview {
+  --highlight-overview-scrollbar-inset: 9px;
+  position: absolute;
+  z-index: 22;
+  top: 0;
+  right: var(--highlight-overview-scrollbar-inset);
+  bottom: 0;
+  width: 10px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.highlight-overview-marker {
+  --highlight-overview-marker-y: 0px;
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 2px;
+  border-radius: 1px 0 0 1px;
+  background: #c37a00;
+  opacity: 0.92;
+  transform: translate3d(0, var(--highlight-overview-marker-y), 0);
+}
+
 .html-source-toolbar {
   position: absolute;
   z-index: 23;
