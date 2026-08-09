@@ -774,7 +774,7 @@ body.has-pinned-note .notes-tab-arrow {
   top: 0;
   right: var(--highlight-overview-scrollbar-inset);
   bottom: 0;
-  width: 10px;
+  width: 17px;
   overflow: hidden;
   pointer-events: none;
 }
@@ -787,9 +787,18 @@ body.has-pinned-note .notes-tab-arrow {
   width: 8px;
   height: 2px;
   border-radius: 1px 0 0 1px;
-  background: #c37a00;
   opacity: 0.92;
   transform: translate3d(0, var(--highlight-overview-marker-y), 0);
+}
+
+.highlight-overview-marker.is-highlight {
+  background: #c37a00;
+}
+
+.highlight-overview-marker.is-note-anchor {
+  right: 9px;
+  border-radius: 1px;
+  background: #2d6fa9;
 }
 
 .html-source-toolbar {

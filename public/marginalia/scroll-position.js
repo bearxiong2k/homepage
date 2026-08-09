@@ -51,7 +51,8 @@ export function globalScrollMarkerTop(documentY, scrollHeight, trackHeight, mark
     return null;
   }
   const available = Math.max(0, viewportHeight - lineHeight);
-  return clamp(y / contentHeight, 0, 1) * available;
+  const projectedCenter = clamp(y / contentHeight, 0, 1) * viewportHeight;
+  return clamp(projectedCenter - lineHeight / 2, 0, available);
 }
 
 export function scrollYForPageMetric(metric, ratio, viewportHeight, viewportRatio = 0.35) {

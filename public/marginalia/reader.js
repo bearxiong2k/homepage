@@ -1780,9 +1780,10 @@ function renderHighlightOverview(doc = getFrameDoc()) {
     );
     if (!Number.isFinite(top)) continue;
     const marker = document.createElement('span');
-    marker.className = 'highlight-overview-marker';
+    marker.className = `highlight-overview-marker is-${entry.kind}`;
     marker.dataset.annotationId = entry.annotationId;
-    marker.dataset.targetIndex = String(entry.targetIndex);
+    marker.dataset.markerKind = entry.kind;
+    if (Number.isInteger(entry.targetIndex)) marker.dataset.targetIndex = String(entry.targetIndex);
     marker.style.setProperty('--highlight-overview-marker-y', `${top.toFixed(2)}px`);
     fragment.append(marker);
   }
@@ -1798,21 +1799,38 @@ function hideHighlightOverview() {
 }
 
 function highlightOverviewEntries(doc) {
-  const targets = state.annotations.flatMap((annotation) => (
+  const highlightTargets = state.annotations.flatMap((annotation) => (
     annotationHighlightTargets(annotation).map(({ target, index }) => ({
       annotationId: annotation.id,
       targetIndex: index,
-      target
+      target,
+      kind: 'highlight'
     }))
   ));
+  const noteAnchors = state.annotations.filter(annotationHasSideNote).map((annotation) => ({
+    annotation,
+    annotationId: annotation.id,
+    target: sideNoteAnchorTarget(annotation),
+    kind: 'note-anchor'
+  })).filter((entry) => entry.target);
   if (state.currentDocument?.sourceType === 'pdf') {
-    return pdfHighlightOverviewEntries(doc, targets);
+    return [
+      ...pdfHighlightOverviewEntries(doc, highlightTargets),
+      ...pdfNoteAnchorOverviewEntries(doc, noteAnchors)
+    ];
   }
-  return targets.map((entry) => ({
-    ...entry,
-    documentY: renderedHighlightDocumentY(doc, entry.annotationId, entry.targetIndex)
-      ?? finiteHighlightDocumentY(entry.target?.clientHint?.documentY)
-  })).filter((entry) => Number.isFinite(entry.documentY));
+  return [
+    ...highlightTargets.map((entry) => ({
+      ...entry,
+      documentY: renderedHighlightDocumentY(doc, entry.annotationId, entry.targetIndex)
+        ?? finiteHighlightDocumentY(entry.target?.clientHint?.documentY)
+    })),
+    ...noteAnchors.map((entry) => ({
+      ...entry,
+      documentY: renderedSideNoteAnchorDocumentY(doc, entry.annotation)
+        ?? finiteHighlightDocumentY(entry.target?.clientHint?.documentY)
+    }))
+  ].filter((entry) => Number.isFinite(entry.documentY));
 }
 
 function pdfHighlightOverviewEntries(doc, entries) {
@@ -1834,7 +1852,31 @@ function pdfHighlightOverviewEntries(doc, entries) {
       : null;
     return {
       ...entry,
-      documentY: metricY ?? renderedY ?? approximateY
+      documentY: renderedY ?? metricY ?? approximateY
+    };
+  }).filter((entry) => Number.isFinite(entry.documentY));
+}
+
+function pdfNoteAnchorOverviewEntries(doc, entries) {
+  const requests = entries.map((entry) => ({
+    pageIndex: pdfPageIndexFromTarget(entry.target),
+    ratio: pdfTargetVerticalRatio(entry.target, 0.5)
+  }));
+  const detail = { targets: requests, documentYs: null };
+  const FrameCustomEvent = doc.defaultView?.CustomEvent || CustomEvent;
+  doc.dispatchEvent(new FrameCustomEvent('reader-pdf-highlight-overview-request', { detail }));
+  const pageCount = Number(doc.documentElement?.dataset?.pdfPageCount);
+  const scrollHeight = readerDocumentScrollHeight(doc);
+  return entries.map((entry, index) => {
+    const request = requests[index];
+    const renderedY = renderedSideNoteAnchorDocumentY(doc, entry.annotation);
+    const metricY = finiteHighlightDocumentY(detail.documentYs?.[index]);
+    const approximateY = Number.isInteger(request.pageIndex) && request.pageIndex >= 0 && pageCount > 0
+      ? ((request.pageIndex + request.ratio) / pageCount) * scrollHeight
+      : null;
+    return {
+      ...entry,
+      documentY: renderedY ?? metricY ?? approximateY
     };
   }).filter((entry) => Number.isFinite(entry.documentY));
 }
@@ -1856,6 +1898,27 @@ function renderedHighlightDocumentY(doc, annotationId, targetIndex) {
   const top = Math.min(...rects.map((rect) => rect.top));
   const bottom = Math.max(...rects.map((rect) => rect.bottom));
   return (Number(doc.defaultView?.scrollY) || 0) + (top + bottom) / 2;
+}
+
+function renderedSideNoteAnchorDocumentY(doc, annotation) {
+  const target = sideNoteAnchorTarget(annotation);
+  const anchor = annotation?.display?.noteAnchor
+    ? resolveTargetElement(doc, target)
+    : annotationAnchorElement(doc, annotation);
+  if (!anchor?.isConnected) return null;
+  if (target?.type === 'text' && annotation?.highlight?.enabled && !anchor.matches?.('.reader-highlight')) {
+    return null;
+  }
+  const rect = anchor.getBoundingClientRect();
+  const scrollY = Number(doc.defaultView?.scrollY) || 0;
+  if (target?.type === 'pdf-page-point' || target?.type === 'pdf-rect') {
+    const ratio = target.type === 'pdf-rect'
+      ? pdfTargetVerticalRatio(target, 0)
+      : clampNumber(target.y, 0, 1, 0);
+    return scrollY + rect.top + rect.height * ratio;
+  }
+  const anchorOffsetY = Number(target?.clientHint?.anchorOffsetY);
+  return scrollY + rect.top + (Number.isFinite(anchorOffsetY) ? anchorOffsetY : 0);
 }
 
 function readerDocumentScrollHeight(doc) {
