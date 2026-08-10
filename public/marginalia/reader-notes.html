@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Split Notes - Marginalia</title>
-  <link rel="manifest" href="manifest.webmanifest?v=20260809-165852">
+  <link rel="manifest" href="manifest.webmanifest?v=20260810-173521">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body class="split-notes-body">
@@ -12,17 +12,17 @@
     <div id="splitNotesCanvas" class="split-notes-canvas"></div>
   </main>
 
-  <button id="toggleNotesBtn" class="notes-tab" type="button" title="Open notes navigator" aria-label="Open notes navigator" aria-expanded="false" aria-controls="noteDrawerBody">
-    <span class="notes-tab-label">Notes</span>
+  <button id="toggleNotesBtn" class="notes-tab" type="button" title="Open navigator" aria-label="Open navigator" aria-expanded="false" aria-controls="noteDrawerBody">
+    <span class="notes-tab-label">Navigate</span>
     <span class="notes-tab-arrow" aria-hidden="true">‹</span>
   </button>
 
-  <aside id="rightPanel" class="right-panel is-collapsed" aria-label="Notes navigator">
-    <div id="notesPanelResizer" class="notes-panel-resizer" role="separator" aria-orientation="vertical" aria-label="Resize notes navigator" aria-controls="rightPanel" tabindex="-1" title="Resize notes navigator"></div>
+  <aside id="rightPanel" class="right-panel is-collapsed" aria-label="Document navigator">
+    <div id="notesPanelResizer" class="notes-panel-resizer" role="separator" aria-orientation="vertical" aria-label="Resize navigator" aria-controls="rightPanel" tabindex="-1" title="Resize navigator"></div>
     <div id="noteDrawerBody" class="note-drawer-body">
       <div class="drawer-head">
         <div>
-          <h2 class="brand">Notes</h2>
+          <h2 class="brand">Navigator</h2>
           <p id="noteCount" class="small"></p>
         </div>
         <div class="drawer-head-actions">
@@ -30,7 +30,11 @@
           <button id="dockNotesNavigatorBtn" class="drawer-head-action navigator-dock-button" type="button" title="Dock navigator beside side notes" aria-label="Dock navigator beside side notes" aria-pressed="false">Dock</button>
         </div>
       </div>
-      <div id="noteList" class="note-list"></div>
+      <div class="navigator-view-tabs" role="tablist" aria-label="Navigator view">
+        <button id="navigatorNotesViewBtn" type="button" role="tab" aria-selected="true" aria-controls="noteList">Notes</button>
+        <button id="navigatorHighlightsViewBtn" type="button" role="tab" aria-selected="false" aria-controls="noteList">Highlights</button>
+      </div>
+      <div id="noteList" class="note-list" role="tabpanel" aria-labelledby="navigatorNotesViewBtn"></div>
     </div>
   </aside>
 

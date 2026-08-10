@@ -44,6 +44,7 @@ const storage = createStorageAdapter({ mode: currentStorageMode() });
 const state = {
   channel: null,
   annotations: [],
+  highlightEntries: [],
   metricsById: new Map(),
   activeAnnotationId: null,
   sideNoteRelocation: null,
@@ -72,6 +73,7 @@ const state = {
     singleBlockTextHighlights: true
   },
   expandedNavigatorNoteIds: new Set(),
+  navigatorView: 'notes',
   noteNavigatorExpandAll: false,
   scrollRaf: 0,
   pendingScrollY: 0,
@@ -101,6 +103,8 @@ const els = {
   noteList: document.querySelector('#noteList'),
   noteCount: document.querySelector('#noteCount'),
   expandAllNotesBtn: document.querySelector('#expandAllNotesBtn'),
+  navigatorNotesViewBtn: document.querySelector('#navigatorNotesViewBtn'),
+  navigatorHighlightsViewBtn: document.querySelector('#navigatorHighlightsViewBtn'),
   dockNotesNavigatorBtn: document.querySelector('#dockNotesNavigatorBtn'),
   rightPanel: document.querySelector('#rightPanel'),
   toggleNotesBtn: document.querySelector('#toggleNotesBtn'),
@@ -132,6 +136,10 @@ function init() {
   els.notesPanelResizer?.addEventListener('pointerdown', onNotesPanelResizerPointerDown);
   els.notesPanelResizer?.addEventListener('keydown', onNotesPanelResizerKeyDown);
   els.expandAllNotesBtn?.addEventListener('click', toggleExpandAllNotes);
+  els.navigatorNotesViewBtn?.addEventListener('click', () => setNavigatorView('notes'));
+  els.navigatorHighlightsViewBtn?.addEventListener('click', () => setNavigatorView('highlights'));
+  els.navigatorNotesViewBtn?.addEventListener('keydown', onNavigatorViewKeyDown);
+  els.navigatorHighlightsViewBtn?.addEventListener('keydown', onNavigatorViewKeyDown);
   els.dockNotesNavigatorBtn?.addEventListener('click', toggleNavigatorDock);
   els.noteList.addEventListener('click', onNavigatorClick);
   els.canvas.addEventListener('click', onSideNoteClick);
@@ -191,11 +199,13 @@ function applySourceState(payload, sentAt = 0) {
   const initialState = !state.hasSourceState;
   state.hasSourceState = true;
   state.annotations = Array.isArray(payload.annotations) ? payload.annotations : [];
+  state.highlightEntries = Array.isArray(payload.highlightEntries) ? payload.highlightEntries : [];
   if (state.sideNoteRelocation
     && !state.annotations.some((annotation) => annotation.id === state.sideNoteRelocation.annotationId)) {
     state.sideNoteRelocation = null;
   }
-  state.metricsById = new Map((payload.noteMetrics || []).map((metric) => [metric.id, metric]));
+  const annotationMetrics = payload.annotationMetrics || payload.noteMetrics || [];
+  state.metricsById = new Map(annotationMetrics.map((metric) => [metric.id, metric]));
   state.activeAnnotationId = payload.activeAnnotationId || null;
   state.pinnedAnnotationId = payload.pinnedAnnotationId || null;
   if (state.sideNoteRelocation?.annotationId === state.pinnedAnnotationId) state.sideNoteRelocation = null;
@@ -223,18 +233,19 @@ function applySourceState(payload, sentAt = 0) {
   renderNavigator();
   focusPendingSplitTextBlock();
   if (initialState) applySourceScroll(state.sourceScrollY, sentAt);
-  setStatus(state.annotations.length ? 'Split notes synced.' : 'No notes in this source.');
+  setStatus(splitNoteAnnotations().length ? 'Split notes synced.' : 'No notes in this source.');
 }
 
 function renderSideNotes() {
   const focusSnapshot = captureSplitSideNoteFocus();
   const viewportHeight = splitNotesViewport().height;
   els.canvas.style.height = `${Math.max(viewportHeight, Math.ceil(state.sourceScrollHeight || viewportHeight))}px`;
-  if (!state.annotations.length) {
+  const noteAnnotations = orderedSplitAnnotations().filter(splitAnnotationHasSideNote);
+  if (!noteAnnotations.length) {
     renderEmptyState('No notes in this source.');
     return;
   }
-  const currentIds = new Set(state.annotations.map((annotation) => annotation.id));
+  const currentIds = new Set(noteAnnotations.map((annotation) => annotation.id));
   els.canvas.querySelectorAll('.split-notes-empty').forEach((empty) => empty.remove());
   state.collapsedSideNoteIds = new Set([...state.collapsedSideNoteIds].filter((id) => currentIds.has(id)));
   for (const [key, session] of state.textEditSessions) {
@@ -248,7 +259,7 @@ function renderSideNotes() {
     existingById.get(note.dataset.annotationId)?.remove();
     existingById.set(note.dataset.annotationId, note);
   });
-  orderedSplitAnnotations().forEach((annotation, index) => {
+  noteAnnotations.forEach((annotation, index) => {
     const metric = state.metricsById.get(annotation.id);
     const existing = existingById.get(annotation.id);
     const editing = existing?.classList.contains('is-editing')
@@ -540,6 +551,14 @@ function splitAnnotationHasHighlights(annotation) {
   return (annotation?.targets || []).some((target) => ['text', 'pdf-rect'].includes(target?.type));
 }
 
+function splitAnnotationHasSideNote(annotation) {
+  return annotation?.display?.mode !== 'highlight';
+}
+
+function splitNoteAnnotations() {
+  return state.annotations.filter(splitAnnotationHasSideNote);
+}
+
 function sideNoteBlocksHtml(annotation, isPinned = state.pinnedAnnotationId === annotation.id) {
   const blocks = sideNoteBlocks(annotation);
   const soleBlank = blocks.length === 1 && blocks[0]?.type === 'blank';
@@ -754,27 +773,114 @@ function restoreSplitSideNoteFocus(snapshot) {
 
 function renderNavigator() {
   const focusSnapshot = captureSplitNavigatorFocus();
-  const count = state.annotations.length;
-  els.noteCount.textContent = `${count} annotation${count === 1 ? '' : 's'} in this document.`;
+  const noteCount = splitNoteAnnotations().length;
+  const notes = state.navigatorView === 'notes'
+    ? orderedSplitAnnotations().filter(splitAnnotationHasSideNote)
+    : [];
+  const highlights = [...state.highlightEntries];
+  syncNavigatorViewControls(noteCount, highlights.length);
+  els.noteList.textContent = '';
+
+  if (state.navigatorView === 'highlights') {
+    if (!highlights.length) {
+      const empty = document.createElement('p');
+      empty.className = 'small';
+      empty.textContent = 'No highlights yet.';
+      els.noteList.append(empty);
+      return;
+    }
+    for (const entry of highlights) els.noteList.append(createHighlightNavigatorCard(entry));
+    restoreSplitNavigatorFocus(focusSnapshot);
+    return;
+  }
+
   if (els.expandAllNotesBtn) {
     els.expandAllNotesBtn.textContent = state.noteNavigatorExpandAll ? 'Collapse all' : 'Expand all';
-    els.expandAllNotesBtn.disabled = !count;
+    els.expandAllNotesBtn.disabled = !notes.length;
     els.expandAllNotesBtn.setAttribute('aria-expanded', String(state.noteNavigatorExpandAll));
   }
-  els.noteList.textContent = '';
-  if (!count) {
+  if (!notes.length) {
     const empty = document.createElement('p');
     empty.className = 'small';
-    empty.textContent = 'No annotations yet.';
+    empty.textContent = 'No notes yet.';
     els.noteList.append(empty);
     return;
   }
-  const currentIds = new Set(state.annotations.map((annotation) => annotation.id));
+  const currentIds = new Set(notes.map((annotation) => annotation.id));
   state.expandedNavigatorNoteIds = new Set([...state.expandedNavigatorNoteIds].filter((id) => currentIds.has(id)));
-  for (const annotation of orderedSplitAnnotations()) {
+  for (const annotation of notes) {
     els.noteList.append(createNavigatorCard(annotation));
   }
   restoreSplitNavigatorFocus(focusSnapshot);
+}
+
+function setNavigatorView(view) {
+  const nextView = view === 'highlights' ? 'highlights' : 'notes';
+  if (state.navigatorView === nextView) return;
+  closeDeleteConfirmPopovers();
+  state.navigatorView = nextView;
+  renderNavigator();
+}
+
+function onNavigatorViewKeyDown(event) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const view = ['ArrowRight', 'End'].includes(event.key) ? 'highlights' : 'notes';
+  setNavigatorView(view);
+  (view === 'highlights' ? els.navigatorHighlightsViewBtn : els.navigatorNotesViewBtn)?.focus();
+}
+
+function syncNavigatorViewControls(noteCount, highlightCount) {
+  const highlightsSelected = state.navigatorView === 'highlights';
+  if (els.navigatorNotesViewBtn) {
+    els.navigatorNotesViewBtn.textContent = `Notes (${noteCount})`;
+    els.navigatorNotesViewBtn.setAttribute('aria-selected', String(!highlightsSelected));
+    els.navigatorNotesViewBtn.tabIndex = highlightsSelected ? -1 : 0;
+  }
+  if (els.navigatorHighlightsViewBtn) {
+    els.navigatorHighlightsViewBtn.textContent = `Highlights (${highlightCount})`;
+    els.navigatorHighlightsViewBtn.setAttribute('aria-selected', String(highlightsSelected));
+    els.navigatorHighlightsViewBtn.tabIndex = highlightsSelected ? 0 : -1;
+  }
+  els.noteList?.setAttribute('aria-labelledby', highlightsSelected
+    ? 'navigatorHighlightsViewBtn'
+    : 'navigatorNotesViewBtn');
+  const count = highlightsSelected ? highlightCount : noteCount;
+  const noun = highlightsSelected ? 'highlight' : 'note';
+  els.noteCount.textContent = `${count} ${noun}${count === 1 ? '' : 's'} in this document.`;
+  if (els.expandAllNotesBtn) els.expandAllNotesBtn.hidden = highlightsSelected;
+}
+
+function createHighlightNavigatorCard(entry) {
+  const card = document.createElement('article');
+  card.tabIndex = -1;
+  card.className = [
+    'note-card',
+    'highlight-card',
+    entry.annotationId === state.activeAnnotationId ? 'is-active' : '',
+    entry.status === 'unresolved' ? 'is-unresolved' : '',
+    entry.status === 'pending' ? 'is-target-pending' : ''
+  ].filter(Boolean).join(' ');
+  card.dataset.annotationId = String(entry.annotationId || '');
+  card.dataset.targetIndex = String(Number(entry.targetIndex) || 0);
+  const quote = document.createElement('p');
+  quote.className = `highlight-card-quote${entry.textAvailable === false ? ' is-unavailable' : ''}`;
+  quote.textContent = String(entry.text || 'Highlighted text unavailable');
+  const meta = document.createElement('div');
+  meta.className = 'note-card-meta';
+  meta.textContent = entry.status === 'pending'
+    ? `Loading ${String(entry.locationLabel || 'target').toLowerCase()}...`
+    : entry.status === 'unresolved'
+      ? 'Unresolved highlight'
+      : String(entry.locationLabel || 'Document');
+  const actions = document.createElement('div');
+  actions.className = 'note-card-actions';
+  actions.innerHTML = `
+    <button type="button" data-action="goto-highlight">Go to</button>
+    <button type="button" class="danger" data-action="delete-highlight">Remove</button>
+  `;
+  card.append(quote, meta, actions);
+  return card;
 }
 
 function createNavigatorCard(annotation) {
@@ -853,12 +959,19 @@ function captureSplitNavigatorFocus() {
   const active = document.activeElement;
   const card = active?.closest?.('.note-card[data-annotation-id]');
   if (!card || !els.noteList.contains(active)) return null;
-  return { annotationId: card.dataset.annotationId, action: active.dataset?.action || '' };
+  return {
+    annotationId: card.dataset.annotationId,
+    targetIndex: card.dataset.targetIndex || '',
+    action: active.dataset?.action || ''
+  };
 }
 
 function restoreSplitNavigatorFocus(snapshot) {
   if (!snapshot?.annotationId) return;
-  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(snapshot.annotationId)}"]`);
+  const targetSelector = snapshot.targetIndex === ''
+    ? ''
+    : `[data-target-index="${cssEscape(snapshot.targetIndex)}"]`;
+  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(snapshot.annotationId)}"]${targetSelector}`);
   const target = snapshot.action
     ? card?.querySelector(`[data-action="${cssEscape(snapshot.action)}"]`)
     : card;
@@ -1395,6 +1508,7 @@ function onNavigatorClick(event) {
   const card = event.target?.closest?.('.note-card');
   if (!card) return;
   const annotationId = card.dataset.annotationId;
+  const targetIndex = Number(card.dataset.targetIndex);
   const action = event.target?.closest?.('[data-action]')?.dataset?.action;
   if (action === 'toggle-expand') {
     toggleNavigatorNoteExpansion(annotationId);
@@ -1404,11 +1518,26 @@ function onNavigatorClick(event) {
     requestDeleteAnnotation(annotationId, event.target);
     return;
   }
+  if (action === 'delete-highlight') {
+    const entry = state.highlightEntries.find((item) => (
+      item.annotationId === annotationId && Number(item.targetIndex) === targetIndex
+    ));
+    requestRemoveNavigatorHighlight(entry, event.target);
+    return;
+  }
+  if (action === 'goto-highlight') {
+    alignSplitHighlightToCenter(annotationId, targetIndex);
+    return;
+  }
   if (action === 'goto') alignSplitNoteToTop(annotationId);
 }
 
 function alignSplitNoteToTop(annotationId) {
   state.channel?.post('jump-to-annotation', { annotationId });
+}
+
+function alignSplitHighlightToCenter(annotationId, targetIndex) {
+  state.channel?.post('jump-to-annotation', { annotationId, targetIndex });
 }
 
 function onNotesScroll() {
@@ -1541,7 +1670,7 @@ function toggleNavigator() {
   els.rightPanel.classList.toggle('is-collapsed', collapsed);
   if (els.notesPanelResizer) els.notesPanelResizer.tabIndex = collapsed ? -1 : 0;
   els.toggleNotesBtn.setAttribute('aria-expanded', String(!collapsed));
-  const label = collapsed ? 'Open notes navigator' : 'Close notes navigator';
+  const label = collapsed ? 'Open navigator' : 'Close navigator';
   els.toggleNotesBtn.title = label;
   els.toggleNotesBtn.setAttribute('aria-label', label);
   const arrow = els.toggleNotesBtn.querySelector('.notes-tab-arrow');
@@ -1572,8 +1701,8 @@ function toggleNavigatorDock() {
     if (docked) focusActiveSplitNavigatorCard();
   });
   setStatus(docked
-    ? 'Notes navigator docked beside side notes.'
-    : 'Notes navigator returned to a floating panel.');
+    ? 'Navigator docked beside side notes.'
+    : 'Navigator returned to a floating panel.');
 }
 
 function syncSplitNavigatorLayout() {
@@ -1675,7 +1804,7 @@ function finishNotesPanelResize(event) {
   state.notesPanelResizeSession = null;
   saveNotesPanelWidth();
   scheduleNavigatorSurfaceResize();
-  setStatus(`Notes navigator width ${Math.round(state.notesPanelWidth)} pixels.`);
+  setStatus(`Navigator width ${Math.round(state.notesPanelWidth)} pixels.`);
 }
 
 function onNotesPanelResizerKeyDown(event) {
@@ -1695,7 +1824,7 @@ function onNotesPanelResizerKeyDown(event) {
   applyNotesPanelWidth();
   saveNotesPanelWidth();
   scheduleNavigatorSurfaceResize();
-  setStatus(`Notes navigator width ${Math.round(state.notesPanelWidth)} pixels.`);
+  setStatus(`Navigator width ${Math.round(state.notesPanelWidth)} pixels.`);
 }
 
 function scheduleNavigatorSurfaceResize() {
@@ -1796,23 +1925,60 @@ function toggleNavigatorNoteExpansion(annotationId) {
 function requestDeleteAnnotation(annotationId, anchorElement) {
   const annotation = state.annotations.find((item) => item.id === annotationId);
   if (!annotation || !anchorElement) return;
+  const hasSideNote = splitAnnotationHasSideNote(annotation);
+  const highlightText = state.highlightEntries.find((entry) => entry.annotationId === annotationId)?.text;
+  const label = hasSideNote ? 'Delete note' : 'Delete highlight';
+  const description = hasSideNote
+    ? sideNoteTitle(annotation) || sideNoteText(annotation) || 'Empty note'
+    : highlightText || 'Highlighted text unavailable';
+  openSplitNavigatorConfirm(anchorElement, {
+    label,
+    message: `Delete “${readableSnippet(description, 72)}”?`,
+    confirmLabel: 'Delete',
+    onConfirm: () => {
+      if (hasSideNote) focusSplitSideNote(neighboringSplitAnnotationId(annotationId));
+      state.channel?.post('delete-annotation', { annotationId });
+    }
+  });
+}
+
+function requestRemoveNavigatorHighlight(entry, anchorElement) {
+  if (!entry || !anchorElement) return;
+  const annotation = state.annotations.find((item) => item.id === entry.annotationId);
+  if (!annotation) return;
+  const annotationHighlights = state.highlightEntries.filter((item) => item.annotationId === entry.annotationId);
+  if (!splitAnnotationHasSideNote(annotation) && annotationHighlights.length <= 1) {
+    requestDeleteAnnotation(entry.annotationId, anchorElement);
+    return;
+  }
+  openSplitNavigatorConfirm(anchorElement, {
+    label: 'Remove highlight',
+    message: `Remove “${readableSnippet(entry.text || 'Highlighted text unavailable', 72)}”?`,
+    confirmLabel: 'Remove',
+    onConfirm: () => state.channel?.post('remove-highlight', {
+      annotationId: entry.annotationId,
+      targetIndex: Number(entry.targetIndex)
+    })
+  });
+}
+
+function openSplitNavigatorConfirm(anchorElement, options = {}) {
   closeDeleteConfirmPopovers();
   const popover = document.createElement('div');
   popover.className = 'reader-delete-confirm-popover split-delete-confirm-popover';
   popover.setAttribute('role', 'dialog');
-  popover.setAttribute('aria-label', 'Delete note');
+  popover.setAttribute('aria-label', options.label || 'Confirm action');
   popover.innerHTML = `
-    <p>Delete "${escapeHtml(readableSnippet(sideNoteTitle(annotation) || sideNoteText(annotation) || 'Empty note', 72))}"?</p>
+    <p>${escapeHtml(options.message || 'Continue?')}</p>
     <div class="reader-delete-confirm-actions">
       <button type="button" data-delete-choice="cancel">Cancel</button>
-      <button type="button" class="danger" data-delete-choice="confirm">Delete</button>
+      <button type="button" class="danger" data-delete-choice="confirm">${escapeHtml(options.confirmLabel || 'Confirm')}</button>
     </div>
   `;
   document.body.append(popover);
   positionDeleteConfirmPopover(popover, anchorElement);
   const cancel = popover.querySelector('[data-delete-choice="cancel"]');
   const confirm = popover.querySelector('[data-delete-choice="confirm"]');
-  const fallbackId = neighboringSplitAnnotationId(annotationId);
   let closed = false;
   const onPointerDown = (event) => {
     if (!popover.contains(event.target)) close(true);
@@ -1828,8 +1994,7 @@ function requestDeleteAnnotation(annotationId, anchorElement) {
   cancel?.addEventListener('click', () => close(true));
   confirm?.addEventListener('click', () => {
     close(false);
-    focusSplitSideNote(fallbackId);
-    state.channel?.post('delete-annotation', { annotationId });
+    options.onConfirm?.();
   });
   popover.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
@@ -1865,7 +2030,7 @@ function closeDeleteConfirmPopovers() {
 }
 
 function neighboringSplitAnnotationId(annotationId) {
-  const ordered = orderedSplitAnnotations();
+  const ordered = orderedSplitAnnotations().filter(splitAnnotationHasSideNote);
   const index = ordered.findIndex((annotation) => annotation.id === annotationId);
   return index < 0 ? null : ordered[index + 1]?.id || ordered[index - 1]?.id || null;
 }

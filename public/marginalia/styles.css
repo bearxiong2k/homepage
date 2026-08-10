@@ -740,6 +740,32 @@ body.has-pinned-note .notes-tab-arrow {
   gap: 5px;
 }
 
+.navigator-view-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  margin-top: 12px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #eee5d6;
+}
+
+.navigator-view-tabs button {
+  min-width: 0;
+  padding: 0.38rem 0.48rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+
+.navigator-view-tabs button[aria-selected="true"] {
+  background: var(--panel);
+  box-shadow: 0 1px 4px rgba(52, 38, 18, 0.14);
+}
+
 .navigator-dock-button[aria-pressed="true"] {
   border-color: #7a3d00;
   background: #f2d48d;
@@ -1910,6 +1936,21 @@ textarea {
   color: var(--muted);
   font-size: 0.86rem;
   line-height: 1.4;
+}
+
+.highlight-card-quote {
+  margin: 0 0 9px;
+  color: var(--text);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 0.94rem;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.highlight-card-quote.is-unavailable {
+  color: var(--muted);
+  font-style: italic;
 }
 
 .selection-highlight-toolbar {

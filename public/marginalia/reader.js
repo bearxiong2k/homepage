@@ -125,6 +125,7 @@ const state = {
   pendingNoteMarkdownRenderAnchors: new Map(),
   annotationBlockSaveQueues: new Map(),
   annotationBlockSaveRevisions: new Map(),
+  navigatorView: 'notes',
   noteNavigatorExpandAll: false,
   expandedNavigatorNoteIds: new Set(),
   collapsedSideNoteIds: new Set(),
@@ -256,6 +257,8 @@ const els = {
   noteList: document.querySelector('#noteList'),
   noteCount: document.querySelector('#noteCount'),
   expandAllNotesBtn: document.querySelector('#expandAllNotesBtn'),
+  navigatorNotesViewBtn: document.querySelector('#navigatorNotesViewBtn'),
+  navigatorHighlightsViewBtn: document.querySelector('#navigatorHighlightsViewBtn'),
   noteDrawerBody: document.querySelector('#noteDrawerBody'),
   rightPanel: document.querySelector('#rightPanel'),
   toggleNotesBtn: document.querySelector('#toggleNotesBtn'),
@@ -304,6 +307,7 @@ const PRESSURE_WIDTH = { min: 0.58, max: 1.45, curve: 0.68 };
 const inkLogicalBottomCache = new WeakMap();
 const inkSurfaceCache = new WeakMap();
 const pdfSideNotePositionCache = new WeakMap();
+const pdfSideNoteSpanCache = new WeakMap();
 const pendingInactiveInkLayoutRedraws = new WeakSet();
 let annotationIndexSource = null;
 let annotationIndexCache = new Map();
@@ -321,6 +325,7 @@ const PDF_NOTE_JUMP_SETTLE_STABLE_FRAMES = 2;
 const PDF_NOTE_JUMP_SETTLE_MAX_FRAMES = 90;
 const PDF_NOTE_JUMP_GEOMETRY_EPSILON = 1;
 const PDF_SIDE_NOTE_EVICTION_VIEWPORT_MARGIN = 96;
+const PDF_SIDE_NOTE_PRELOAD_VIEWPORT_MARGIN_RATIO = 1;
 const READER_POSITION_SAVE_DELAY_MS = 350;
 const READER_POSITION_PRECISE_CAPTURE_DELAY_MS = 160;
 const QUICK_MARK_SCROLL_SYNC_INTERVAL_MS = 120;
@@ -423,6 +428,10 @@ function bindChromeEvents() {
   els.notesPanelResizer?.addEventListener('pointerdown', onNotesPanelResizerPointerDown);
   els.notesPanelResizer?.addEventListener('keydown', onNotesPanelResizerKeyDown);
   els.expandAllNotesBtn?.addEventListener('click', toggleExpandAllNotes);
+  els.navigatorNotesViewBtn?.addEventListener('click', () => setNavigatorView('notes'));
+  els.navigatorHighlightsViewBtn?.addEventListener('click', () => setNavigatorView('highlights'));
+  els.navigatorNotesViewBtn?.addEventListener('keydown', onNavigatorViewKeyDown);
+  els.navigatorHighlightsViewBtn?.addEventListener('keydown', onNavigatorViewKeyDown);
   els.importSourceBtn?.addEventListener('click', () => startSourceImport().catch((error) => setStatus(error.message, true)));
   els.quickStartBtn?.addEventListener('click', () => startQuickStartImport().catch((error) => setStatus(error.message, true)));
   els.sourceFileInput?.addEventListener('change', () => importSelectedSourceFile(els.sourceFileInput).catch((error) => setStatus(error.message, true)));
@@ -1693,6 +1702,7 @@ function scheduleFrameScrollWork(doc = getFrameDoc()) {
     state.frameScrollRaf = 0;
     state.frameScrollDoc = null;
     if (!frameDoc || frameDoc !== getFrameDoc()) return;
+    materializeNearbyPdfSideNotes(frameDoc);
     saveReaderScrollPosition(frameDoc, { precise: false });
     if (state.activeAnnotationId) syncJumpToNoteButton(frameDoc);
     if (state.quickMarks.length) {
@@ -1993,7 +2003,8 @@ function retainPdfSideNoteAfterPageEviction(doc, annotation, note) {
   const pendingRender = pendingNoteMarkdownRenderAnchorForAnnotation(annotation?.id);
   if (!editing
     && !pendingRender
-    && !elementNearViewport(note, doc.defaultView, PDF_SIDE_NOTE_EVICTION_VIEWPORT_MARGIN)) {
+    && !elementNearViewport(note, doc.defaultView, pdfSideNoteViewportMargin(doc.defaultView))) {
+    rememberDetachedPdfSideNoteTop(doc, note);
     return false;
   }
   if (Number.isFinite(pendingRender?.detachedTop)) {
@@ -2014,7 +2025,53 @@ function rememberDetachedPdfSideNoteTop(doc, note) {
       : NaN;
   if (!Number.isFinite(documentTop)) return false;
   note.dataset.pdfDetachedTop = String(documentTop);
+  cachePdfSideNoteSpan(doc, note, documentTop);
   return true;
+}
+
+function cachePdfSideNoteSpan(doc, note, top = null, height = null) {
+  const annotationId = String(note?.dataset?.annotationId || '');
+  if (!doc || !annotationId) return null;
+  const rect = note.getBoundingClientRect?.();
+  const directTop = top === null || top === undefined || top === '' ? NaN : Number(top);
+  const resolvedTop = Number.isFinite(directTop)
+    ? directTop
+    : Number.isFinite(Number.parseFloat(note.style?.top))
+      ? Number.parseFloat(note.style.top)
+      : Number.isFinite(Number(rect?.top))
+        ? (Number(doc.defaultView?.scrollY) || 0) + Number(rect.top)
+        : NaN;
+  const resolvedHeight = Number.isFinite(Number(height)) && Number(height) > 0
+    ? Number(height)
+    : Number(rect?.height);
+  if (!Number.isFinite(resolvedTop) || !Number.isFinite(resolvedHeight) || resolvedHeight <= 0) return null;
+  return setCachedPdfSideNoteSpan(doc, annotationId, {
+    top: resolvedTop,
+    height: resolvedHeight,
+    collapsed: note.classList?.contains?.('is-collapsed') === true
+  });
+}
+
+function setCachedPdfSideNoteSpan(doc, annotationId, span) {
+  if (!doc || !annotationId || !Number.isFinite(Number(span?.top)) || !Number.isFinite(Number(span?.height))) {
+    return null;
+  }
+  let cache = pdfSideNoteSpanCache.get(doc);
+  if (!cache) {
+    cache = new Map();
+    pdfSideNoteSpanCache.set(doc, cache);
+  }
+  const normalized = {
+    top: Number(span.top),
+    height: Math.max(1, Number(span.height)),
+    collapsed: span.collapsed === true
+  };
+  cache.set(String(annotationId), normalized);
+  return normalized;
+}
+
+function cachedPdfSideNoteSpan(doc, annotationId) {
+  return pdfSideNoteSpanCache.get(doc)?.get(String(annotationId || '')) || null;
 }
 
 function pdfSideNoteAnchorPageIsLive(doc, annotation) {
@@ -2043,13 +2100,119 @@ function pruneDetachedPdfSideNotes(doc = getFrameDoc()) {
     if (note.classList.contains('is-editing')
       || note.contains?.(doc.activeElement)
       || pendingNoteMarkdownRenderAnchorForAnnotation(annotation.id)
-      || elementNearViewport(note, doc.defaultView, PDF_SIDE_NOTE_EVICTION_VIEWPORT_MARGIN)) {
+      || elementNearViewport(note, doc.defaultView, pdfSideNoteViewportMargin(doc.defaultView))) {
       continue;
     }
+    rememberDetachedPdfSideNoteTop(doc, note);
     note.remove();
     removed += 1;
   }
   return removed;
+}
+
+function materializeNearbyPdfSideNotes(doc, options) {
+  doc = doc || getFrameDoc();
+  if (state.currentDocument?.sourceType !== 'pdf' || !doc) return 0;
+  const metrics = layoutMetrics(doc);
+  if (!sideNotesVisibleForMetrics(metrics)) return 0;
+  const renderedIds = new Set(Array.from(doc.querySelectorAll('.reader-side-note[data-annotation-id]'))
+    .map((note) => note.dataset.annotationId));
+  const entries = state.annotations.filter((annotation) => (
+    annotationHasSideNote(annotation)
+    && annotation.id !== state.pinnedAnnotationId
+    && !renderedIds.has(annotation.id)
+    && sideNoteAnchorTarget(annotation)
+  )).map((annotation) => {
+    const target = sideNoteAnchorTarget(annotation);
+    return {
+      annotation,
+      target,
+      pageIndex: pdfPageIndexFromTarget(target),
+      ratio: pdfTargetVerticalRatio(target, 0.5)
+    };
+  });
+  if (!entries.length) return 0;
+
+  const detail = {
+    targets: entries.map((entry) => ({ pageIndex: entry.pageIndex, ratio: entry.ratio })),
+    documentYs: null
+  };
+  const FrameCustomEvent = doc.defaultView?.CustomEvent || CustomEvent;
+  doc.dispatchEvent(new FrameCustomEvent('reader-pdf-highlight-overview-request', { detail }));
+  const pageCount = Number(doc.documentElement?.dataset?.pdfPageCount);
+  const scrollHeight = readerDocumentScrollHeight(doc);
+  const view = doc.defaultView;
+  const preloadMargin = pdfSideNoteViewportMargin(view);
+  const noteWidth = Math.max(220, Number(metrics.noteLayerWidth) || 320);
+  let materialized = 0;
+
+  entries.forEach((entry, index) => {
+    const metricTop = finiteHighlightDocumentY(detail.documentYs?.[index]);
+    const approximateTop = Number.isInteger(entry.pageIndex) && entry.pageIndex >= 0 && pageCount > 0
+      ? ((entry.pageIndex + entry.ratio) / pageCount) * scrollHeight
+      : null;
+    const top = metricTop ?? approximateTop;
+    if (!Number.isFinite(top)) return;
+    const collapsed = state.collapsedSideNoteIds.has(entry.annotation.id);
+    const cached = cachedPdfSideNoteSpan(doc, entry.annotation.id);
+    const estimatedHeight = estimatedSideNoteRenderHeight(entry.annotation, noteWidth, collapsed);
+    const height = cached?.collapsed === collapsed
+      ? Math.max(cached.height, estimatedHeight)
+      : estimatedHeight;
+    setCachedPdfSideNoteSpan(doc, entry.annotation.id, { top, height, collapsed });
+    if (!documentSpanNearViewport(top, height, view, preloadMargin)) return;
+    attachMarker(doc, entry.annotation, { detachedTop: top });
+    if (doc.querySelector(`.reader-side-note[data-annotation-id="${cssEscape(entry.annotation.id)}"]`)) {
+      materialized += 1;
+    }
+  });
+
+  if (materialized && !options?.deferLayout) requestSideNoteLayout(doc);
+  return materialized;
+}
+
+function estimatedSideNoteRenderHeight(annotation, noteWidth = 320, collapsed = false) {
+  if (collapsed) return 56;
+  const width = Math.max(180, Number(noteWidth) || 320);
+  const contentWidth = Math.max(140, width - 20);
+  const charsPerLine = Math.max(18, Math.floor(contentWidth / 8.4));
+  const wrappedLines = (value) => String(value || '').split(/\r?\n/).reduce((count, line) => (
+    count + Math.max(1, Math.ceil(String(line).replace(/\t/g, '    ').length / charsPerLine))
+  ), 0);
+  let height = 70 + wrappedLines(sideNoteTitle(annotation)) * 28;
+  for (const block of sideNoteContentBlocks(annotation)) {
+    if (block.type === 'text') {
+      height += wrappedLines(block.markdown) * 25 * 1.35 + 16;
+    } else if (block.type === 'ink') {
+      height += Math.min(1800, Math.max(96, Number(block.ink?.height) || INK_CANVAS_HEIGHT.default)) + 20;
+    } else if (block.type === 'image') {
+      height += Math.max(180, contentWidth * 0.78) + 24;
+    } else {
+      height += contentWidth * 9 / 16 + 20;
+    }
+  }
+  return Math.max(72, Math.ceil(height));
+}
+
+function documentSpanNearViewport(top, height, view, margin = 0) {
+  if (top === null || top === undefined || top === '' || height === null || height === undefined || height === '') {
+    return false;
+  }
+  const spanTop = Number(top);
+  const spanHeight = Number(height);
+  const viewportTop = Number(view?.scrollY) || 0;
+  const viewportHeight = Math.max(0, Number(view?.innerHeight) || 0);
+  const viewportMargin = Math.max(0, Number(margin) || 0);
+  if (!Number.isFinite(spanTop) || !Number.isFinite(spanHeight) || spanHeight <= 0 || !viewportHeight) return false;
+  return spanTop + spanHeight >= viewportTop - viewportMargin
+    && spanTop <= viewportTop + viewportHeight + viewportMargin;
+}
+
+function pdfSideNoteViewportMargin(view) {
+  return Math.max(
+    PDF_SIDE_NOTE_EVICTION_VIEWPORT_MARGIN,
+    (Number(view?.innerHeight) || 0) * PDF_SIDE_NOTE_PRELOAD_VIEWPORT_MARGIN_RATIO
+  );
 }
 
 function schedulePdfFrameRefresh(doc = getFrameDoc()) {
@@ -2994,7 +3157,7 @@ function setNotesPanelCollapsed(collapsed) {
 function syncNotesPanelControls() {
   const collapsed = els.rightPanel.classList.contains('is-collapsed');
   els.toggleNotesBtn.setAttribute('aria-expanded', String(!collapsed));
-  const label = collapsed ? 'Open notes navigator' : 'Close notes navigator';
+  const label = collapsed ? 'Open navigator' : 'Close navigator';
   els.toggleNotesBtn.title = label;
   els.toggleNotesBtn.setAttribute('aria-label', label);
   const arrow = els.toggleNotesBtn.querySelector('.notes-tab-arrow');
@@ -3133,7 +3296,11 @@ function handleSplitNotesMessage(envelope) {
     return;
   }
   if (type === 'jump-to-annotation') {
-    if (payload.annotationId) activateAnnotationFromNavigator(payload.annotationId);
+    if (payload.annotationId && Number.isInteger(Number(payload.targetIndex))) {
+      jumpToAnnotationHighlight(payload.annotationId, Number(payload.targetIndex));
+    } else if (payload.annotationId) {
+      activateAnnotationFromNavigator(payload.annotationId);
+    }
     return;
   }
   if (type === 'create-note-at-position') {
@@ -3190,6 +3357,11 @@ function handleSplitNotesMessage(envelope) {
   }
   if (type === 'delete-annotation') {
     deleteSplitAnnotation(payload).catch((error) => setStatus(error.message, true));
+    return;
+  }
+  if (type === 'remove-highlight') {
+    removeNavigatorHighlight(String(payload.annotationId || ''), Number(payload.targetIndex))
+      .catch((error) => setStatus(error.message, true));
     return;
   }
   if (type === 'set-ink-tool') {
@@ -3472,15 +3644,16 @@ function buildSplitNotesSourceState(doc = state.iframeLoaded ? getFrameDoc() : n
     inkColor: state.inkColor,
     inkWidth: state.inkWidth,
     inkPressureEnabled: state.inkPressureEnabled,
-    annotations: state.annotations.filter(annotationHasSideNote).map(cloneAnnotation),
-    noteMetrics: doc ? splitNoteMetrics(doc) : []
+    annotations: state.annotations.map(cloneAnnotation),
+    annotationMetrics: doc ? splitAnnotationMetrics(doc) : [],
+    highlightEntries: doc ? splitHighlightNavigatorEntries(doc) : []
   };
 }
 
-function splitNoteMetrics(doc) {
-  return state.annotations.filter(annotationHasSideNote).map((annotation) => {
+function splitAnnotationMetrics(doc) {
+  return state.annotations.map((annotation) => {
     const resolution = state.annotationResolution.get(annotation.id) || buildAnnotationResolution(doc, annotation);
-    const position = sideNotePosition(doc, annotation);
+    const position = annotationHasSideNote(annotation) ? sideNotePosition(doc, annotation) : null;
     const hintedY = Number(sideNoteAnchorTarget(annotation)?.clientHint?.documentY);
     const linkedPosition = annotationLinkedDocumentPosition(doc, annotation);
     return {
@@ -3496,6 +3669,18 @@ function splitNoteMetrics(doc) {
       locationLabel: annotationSectionLabel(annotation)
     };
   });
+}
+
+function splitHighlightNavigatorEntries(doc) {
+  return highlightNavigatorEntriesInLinkedDocumentOrder(doc).map((entry) => ({
+    annotationId: entry.annotationId,
+    targetIndex: entry.targetIndex,
+    text: entry.text,
+    textAvailable: entry.textAvailable,
+    locationLabel: entry.locationLabel,
+    status: entry.status,
+    linkedPosition: entry.linkedPosition
+  }));
 }
 
 async function saveSplitNoteText(payload = {}) {
@@ -3755,7 +3940,7 @@ function onNotesPanelResizerKeyDown(event) {
   applyNotesPanelWidth();
   saveNotesPanelWidth();
   requestNavigatorInkPreviewRedraw();
-  setStatus(`Notes navigator width ${Math.round(state.notesPanelWidth)} pixels.`);
+  setStatus(`Navigator width ${Math.round(state.notesPanelWidth)} pixels.`);
 }
 
 function onNotesPanelResizeMove(event) {
@@ -5441,6 +5626,9 @@ function renderAnnotations() {
     }
   }
   if (sideNotesVisible) applyFocusModeDisplay(doc);
+  if (sideNotesVisible && state.currentDocument?.sourceType === 'pdf') {
+    materializeNearbyPdfSideNotes(doc, { deferLayout: true });
+  }
   if (sideNotesVisible) layoutSideNotes(doc);
   syncJumpToNoteButton(doc);
   renderLayoutEditor(doc);
@@ -5938,11 +6126,15 @@ function annotationResolution(annotation) {
   return annotation?.id ? state.annotationResolution.get(annotation.id) : null;
 }
 
-function attachMarker(doc, annotation) {
+function attachMarker(doc, annotation, options) {
+  options = options || {};
   const isPinned = annotation.id === state.pinnedAnnotationId;
   const primaryBlock = resolveTargetElement(doc, annotation.target);
   const displayBlock = resolveTargetElement(doc, sideNoteAnchorTarget(annotation));
-  if (!primaryBlock && !displayBlock && !isPinned && !Number.isFinite(sideNotePosition(doc, annotation)?.top)) return;
+  const detachedTop = Number(options.detachedTop);
+  if (!primaryBlock && !displayBlock && !isPinned
+    && !Number.isFinite(sideNotePosition(doc, annotation)?.top)
+    && !Number.isFinite(detachedTop)) return;
   if (primaryBlock) primaryBlock.dataset.readerHasNotes = 'true';
 
   const layer = getSideNoteLayer(doc);
@@ -5962,6 +6154,10 @@ function attachMarker(doc, annotation) {
     && state.currentDocument?.sourceType === 'pdf'
     && !pdfSideNoteAnchorPageIsLive(doc, annotation)) {
     note.dataset.pdfDetachedTop = String(pendingRenderAnchor.detachedTop);
+  } else if (Number.isFinite(detachedTop)
+    && state.currentDocument?.sourceType === 'pdf'
+    && !pdfSideNoteAnchorPageIsLive(doc, annotation)) {
+    note.dataset.pdfDetachedTop = String(detachedTop);
   }
   if (annotation.id === state.activeAnnotationId) note.dataset.inkTool = state.inkTool;
 
@@ -8373,7 +8569,11 @@ function layoutSideNotes(doc) {
       const body = note.querySelector('.reader-side-note-body');
       if (body) body.style.maxHeight = '';
       note.classList.remove('is-constrained', 'is-overlapping');
-      return { note, top: position.top };
+      const height = note.getBoundingClientRect().height;
+      if (state.currentDocument?.sourceType === 'pdf') {
+        cachePdfSideNoteSpan(doc, note, position.top, height);
+      }
+      return { note, top: position.top, height };
     })
     .filter(Boolean)
     .sort((a, b) => a.top - b.top);
@@ -8382,7 +8582,7 @@ function layoutSideNotes(doc) {
     notes.map((entry) => ({
       ...entry,
       annotationId: entry.note.dataset.annotationId,
-      height: entry.note.getBoundingClientRect().height
+      height: entry.height
     })),
     state.activeAnnotationId
   );
@@ -9662,22 +9862,45 @@ async function saveInlineNoteField(annotationId, update = {}) {
 }
 
 function renderNoteList(options = {}) {
-  const scrollAnchor = captureNavigatorScrollAnchor(options.anchorAnnotationId);
+  const scrollAnchor = captureNavigatorScrollAnchor(options.anchorAnnotationId, options.anchorTargetIndex);
   const focusSnapshot = captureNavigatorFocus();
-  const sideNoteCount = state.annotations.filter(annotationHasSideNote).length;
-  els.noteCount.textContent = `${state.annotations.length} annotation${state.annotations.length === 1 ? '' : 's'} in this document.`;
-  if (els.expandAllNotesBtn) {
-    els.expandAllNotesBtn.textContent = state.noteNavigatorExpandAll ? 'Collapse all' : 'Expand all';
-    els.expandAllNotesBtn.disabled = !sideNoteCount;
-    els.expandAllNotesBtn.setAttribute('aria-expanded', String(state.noteNavigatorExpandAll));
-  }
-  if (!state.annotations.length) {
-    els.noteList.innerHTML = '<p class="small">No annotations yet.</p>';
+  const doc = state.iframeLoaded ? getFrameDoc() : null;
+  const noteCount = state.annotations.filter(annotationHasSideNote).length;
+  const notes = state.navigatorView === 'notes'
+    ? annotationsInLinkedDocumentOrder(doc).filter(annotationHasSideNote)
+    : [];
+  const highlightCount = state.annotations.reduce((count, annotation) => (
+    count + annotationHighlightTargets(annotation).length
+  ), 0);
+  const highlights = state.navigatorView === 'highlights'
+    ? highlightNavigatorEntriesInLinkedDocumentOrder(doc)
+    : [];
+  syncNavigatorViewControls(noteCount, highlightCount);
+  els.noteList.textContent = '';
+
+  if (state.navigatorView === 'highlights') {
+    if (!highlights.length) {
+      els.noteList.innerHTML = '<p class="small">No highlights yet.</p>';
+      return;
+    }
+    for (const entry of highlights) {
+      els.noteList.append(createNavigatorHighlightCard(entry));
+    }
+    restoreNavigatorScrollAnchor(scrollAnchor);
+    restoreNavigatorFocus(focusSnapshot);
     return;
   }
-  els.noteList.textContent = '';
-  const sortedAnnotations = annotationsInLinkedDocumentOrder(state.iframeLoaded ? getFrameDoc() : null);
-  for (const annotation of sortedAnnotations) {
+
+  if (els.expandAllNotesBtn) {
+    els.expandAllNotesBtn.textContent = state.noteNavigatorExpandAll ? 'Collapse all' : 'Expand all';
+    els.expandAllNotesBtn.disabled = !notes.length;
+    els.expandAllNotesBtn.setAttribute('aria-expanded', String(state.noteNavigatorExpandAll));
+  }
+  if (!notes.length) {
+    els.noteList.innerHTML = '<p class="small">No notes yet.</p>';
+    return;
+  }
+  for (const annotation of notes) {
     els.noteList.append(createNavigatorNoteCard(annotation));
   }
   restoreNavigatorScrollAnchor(scrollAnchor);
@@ -9685,13 +9908,198 @@ function renderNoteList(options = {}) {
   requestNavigatorInkPreviewRedraw();
 }
 
+function setNavigatorView(view) {
+  const nextView = view === 'highlights' ? 'highlights' : 'notes';
+  if (state.navigatorView === nextView) return;
+  closeDeleteConfirmPopovers();
+  state.navigatorView = nextView;
+  renderNoteList();
+}
+
+function onNavigatorViewKeyDown(event) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const view = ['ArrowRight', 'End'].includes(event.key) ? 'highlights' : 'notes';
+  setNavigatorView(view);
+  (view === 'highlights' ? els.navigatorHighlightsViewBtn : els.navigatorNotesViewBtn)?.focus();
+}
+
+function syncNavigatorViewControls(noteCount, highlightCount) {
+  const highlightsSelected = state.navigatorView === 'highlights';
+  if (els.navigatorNotesViewBtn) {
+    els.navigatorNotesViewBtn.textContent = `Notes (${noteCount})`;
+    els.navigatorNotesViewBtn.setAttribute('aria-selected', String(!highlightsSelected));
+    els.navigatorNotesViewBtn.tabIndex = highlightsSelected ? -1 : 0;
+  }
+  if (els.navigatorHighlightsViewBtn) {
+    els.navigatorHighlightsViewBtn.textContent = `Highlights (${highlightCount})`;
+    els.navigatorHighlightsViewBtn.setAttribute('aria-selected', String(highlightsSelected));
+    els.navigatorHighlightsViewBtn.tabIndex = highlightsSelected ? 0 : -1;
+  }
+  if (els.noteList) {
+    els.noteList.setAttribute('aria-labelledby', highlightsSelected
+      ? 'navigatorHighlightsViewBtn'
+      : 'navigatorNotesViewBtn');
+  }
+  if (els.noteCount) {
+    const count = highlightsSelected ? highlightCount : noteCount;
+    const noun = highlightsSelected ? 'highlight' : 'note';
+    els.noteCount.textContent = `${count} ${noun}${count === 1 ? '' : 's'} in this document.`;
+  }
+  if (els.expandAllNotesBtn) els.expandAllNotesBtn.hidden = highlightsSelected;
+}
+
+function highlightNavigatorEntriesInLinkedDocumentOrder(doc) {
+  const entries = [];
+  state.annotations.forEach((annotation, annotationOrder) => {
+    for (const { target, index: targetIndex } of annotationHighlightTargets(annotation)) {
+      const resolution = annotationTargetResolution(annotation, targetIndex);
+      const text = navigatorHighlightText(target, resolution);
+      entries.push({
+        annotation,
+        annotationId: annotation.id,
+        target,
+        targetIndex,
+        text,
+        textAvailable: navigatorHighlightTextAvailable(text),
+        locationLabel: navigatorHighlightLocationLabel(doc, target, resolution),
+        status: resolution?.status || 'resolved',
+        linkedPosition: highlightTargetLinkedDocumentPosition(
+          doc,
+          annotation,
+          target,
+          targetIndex,
+          resolution,
+          annotationOrder
+        ),
+        annotationOrder
+      });
+    }
+  });
+  return entries.sort((a, b) => (
+    a.linkedPosition - b.linkedPosition
+    || a.annotationOrder - b.annotationOrder
+    || a.targetIndex - b.targetIndex
+  ));
+}
+
+function annotationTargetResolution(annotation, targetIndex) {
+  return annotationResolution(annotation)?.targets?.find((target) => target.targetIndex === targetIndex) || null;
+}
+
+function highlightTargetLinkedDocumentPosition(doc, annotation, target, targetIndex, resolution, annotationOrder) {
+  if (state.currentDocument?.sourceType === 'pdf') {
+    const pageIndex = pdfPageIndexFromTarget(target);
+    if (Number.isInteger(pageIndex) && pageIndex >= 0) {
+      return pageIndex * PDF_LINKED_POSITION_PAGE_STRIDE
+        + pdfHighlightOverviewTargetRatio(target) * PDF_LINKED_POSITION_RATIO_RANGE;
+    }
+  }
+  const renderedPosition = doc
+    ? renderedHighlightDocumentY(doc, annotation.id, targetIndex)
+    : null;
+  if (Number.isFinite(renderedPosition)) return renderedPosition;
+  const element = resolution?.element || resolution?.anchorElement;
+  if (doc && element?.isConnected) {
+    const rect = element.getBoundingClientRect();
+    const documentY = (Number(doc.defaultView?.scrollY) || 0) + rect.top;
+    if (Number.isFinite(documentY)) return documentY;
+  }
+  const hintedY = Number(target?.clientHint?.documentY);
+  if (Number.isFinite(hintedY)) return hintedY;
+  return Number.MAX_SAFE_INTEGER / 2 + annotationOrder * 1000 + targetIndex;
+}
+
+function navigatorHighlightText(target, resolution) {
+  const direct = String(target?.exact ?? '').trim();
+  if (direct) return direct.replace(/\r\n?/g, '\n');
+  const quote = Array.isArray(target?.selectors)
+    ? target.selectors.find((selector) => selector?.type === 'TextQuoteSelector')
+    : null;
+  const quoted = String(quote?.exact ?? '').trim();
+  if (quoted) return quoted.replace(/\r\n?/g, '\n');
+  const element = resolution?.element || resolution?.anchorElement;
+  const startOffset = Number(resolution?.startOffset);
+  const endOffset = Number(resolution?.endOffset);
+  if (element && Number.isFinite(startOffset) && Number.isFinite(endOffset) && endOffset > startOffset) {
+    const resolved = annotationTextContent(element).slice(startOffset, endOffset).trim();
+    if (resolved) return resolved.replace(/\r\n?/g, '\n');
+  }
+  return target?.type === 'pdf-rect'
+    ? 'Area highlight (text unavailable)'
+    : 'Highlighted text unavailable';
+}
+
+function navigatorHighlightTextAvailable(text) {
+  return text !== 'Area highlight (text unavailable)'
+    && text !== 'Highlighted text unavailable';
+}
+
+function navigatorHighlightLocationLabel(doc, target, resolution) {
+  if (state.currentDocument?.sourceType === 'pdf') {
+    const pageLabel = target?.pageLabel
+      || resolution?.element?.dataset?.pdfPageLabel
+      || resolution?.anchorElement?.dataset?.pdfPageLabel
+      || '';
+    if (pageLabel) return `Page ${pageLabel}`;
+    const pageIndex = pdfPageIndexFromTarget(target);
+    return Number.isInteger(pageIndex) && pageIndex >= 0 ? `Page ${pageIndex + 1}` : 'PDF';
+  }
+  const element = resolution?.element || resolution?.anchorElement;
+  return doc && element ? documentLocationLabel(closestAnchorElement(element) || element) : 'Document';
+}
+
+function createNavigatorHighlightCard(entry) {
+  const card = document.createElement('article');
+  card.tabIndex = -1;
+  card.className = [
+    'note-card',
+    'highlight-card',
+    entry.annotationId === state.activeAnnotationId ? 'is-active' : '',
+    entry.status === 'unresolved' ? 'is-unresolved' : '',
+    entry.status === 'pending' ? 'is-target-pending' : ''
+  ].filter(Boolean).join(' ');
+  card.dataset.annotationId = entry.annotationId;
+  card.dataset.targetIndex = String(entry.targetIndex);
+
+  const quote = document.createElement('p');
+  quote.className = `highlight-card-quote${entry.textAvailable ? '' : ' is-unavailable'}`;
+  quote.textContent = entry.text;
+  const meta = document.createElement('div');
+  meta.className = 'note-card-meta';
+  meta.textContent = entry.status === 'pending'
+    ? `Loading ${entry.locationLabel.toLowerCase()}...`
+    : entry.status === 'unresolved'
+      ? 'Unresolved highlight'
+      : entry.locationLabel;
+  const actions = document.createElement('div');
+  actions.className = 'note-card-actions';
+  actions.append(
+    createNoteCardButton('goto-highlight', 'Go to', 'Jump to highlight'),
+    createNoteCardButton('delete-highlight', 'Remove', 'Remove highlight', 'danger')
+  );
+  card.append(quote, meta, actions);
+  card.addEventListener('click', (event) => {
+    const action = event.target?.closest?.('[data-action]')?.dataset.action;
+    if (!action) return;
+    event.stopPropagation();
+    if (action === 'goto-highlight') jumpToAnnotationHighlight(entry.annotationId, entry.targetIndex);
+    if (action === 'delete-highlight') requestDeleteNavigatorHighlight(entry, event.target);
+  });
+  return card;
+}
+
 function renderNavigatorNoteCards(annotationIds) {
   if (!els.noteList || !state.annotations.length) return;
   const ids = [...new Set(annotationIds || [])].filter(Boolean);
   if (!ids.length) return;
+  if (state.navigatorView === 'highlights') {
+    renderNoteList({ anchorAnnotationId: ids[0] });
+    return;
+  }
   for (const annotationId of ids) {
     const annotation = state.annotations.find((item) => item.id === annotationId);
-    if (!annotation) continue;
+    if (!annotation || !annotationHasSideNote(annotation)) continue;
     const existing = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(annotationId)}"]`);
     if (!existing) {
       renderNoteList({ anchorAnnotationId: annotationId });
@@ -9706,7 +10114,8 @@ function renderNavigatorNoteCards(annotationIds) {
 
 function reorderNavigatorNoteCards() {
   if (!els.noteList) return;
-  const annotations = annotationsInLinkedDocumentOrder(state.iframeLoaded ? getFrameDoc() : null);
+  const annotations = annotationsInLinkedDocumentOrder(state.iframeLoaded ? getFrameDoc() : null)
+    .filter(annotationHasSideNote);
   for (const annotation of annotations) {
     const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(annotation.id)}"]`);
     if (card) els.noteList.append(card);
@@ -9951,6 +10360,7 @@ function captureNavigatorFocus() {
   if (!card || !els.noteList.contains(active)) return null;
   return {
     annotationId: card.dataset.annotationId,
+    targetIndex: card.dataset.targetIndex || '',
     action: active.dataset?.action || '',
     title: active.classList?.contains('note-card-title') || false
   };
@@ -9958,7 +10368,10 @@ function captureNavigatorFocus() {
 
 function restoreNavigatorFocus(snapshot) {
   if (!snapshot?.annotationId) return;
-  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(snapshot.annotationId)}"]`);
+  const targetSelector = snapshot.targetIndex === ''
+    ? ''
+    : `[data-target-index="${cssEscape(snapshot.targetIndex)}"]`;
+  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(snapshot.annotationId)}"]${targetSelector}`);
   const target = snapshot.title
     ? card?.querySelector('.note-card-title')
     : snapshot.action
@@ -10007,12 +10420,14 @@ function toggleNavigatorNoteExpansion(annotationId) {
   renderNoteList({ anchorAnnotationId: annotationId });
 }
 
-function captureNavigatorScrollAnchor(annotationId) {
+function captureNavigatorScrollAnchor(annotationId, targetIndex = null) {
   if (!annotationId || !els.noteDrawerBody) return null;
-  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(annotationId)}"]`);
+  const targetSelector = targetIndex == null ? '' : `[data-target-index="${cssEscape(String(targetIndex))}"]`;
+  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(annotationId)}"]${targetSelector}`);
   if (!card) return null;
   return {
     annotationId,
+    targetIndex: card.dataset.targetIndex || '',
     top: card.getBoundingClientRect().top,
     scroller: els.noteDrawerBody
   };
@@ -10020,7 +10435,10 @@ function captureNavigatorScrollAnchor(annotationId) {
 
 function restoreNavigatorScrollAnchor(anchor) {
   if (!anchor?.scroller || !anchor.annotationId) return;
-  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(anchor.annotationId)}"]`);
+  const targetSelector = anchor.targetIndex === ''
+    ? ''
+    : `[data-target-index="${cssEscape(anchor.targetIndex)}"]`;
+  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(anchor.annotationId)}"]${targetSelector}`);
   if (!card) return;
   const delta = card.getBoundingClientRect().top - anchor.top;
   if (Math.abs(delta) > 0.5) anchor.scroller.scrollTop += delta;
@@ -10446,6 +10864,7 @@ function jumpToAnnotationHighlight(annotationId, targetIndex) {
       detail: { annotationId, targetIndex, pageIndex, pageNumber: pageIndex + 1 }
     }));
     setStatus(`Loading page ${pageIndex + 1} for highlight ${targetIndex + 1}...`);
+    renderNoteList({ anchorAnnotationId: annotationId, anchorTargetIndex: targetIndex });
     return false;
   }
   setStatus('This highlight is not currently resolvable.', true);
@@ -10474,6 +10893,7 @@ function retryPendingHighlightNavigatorJump(doc = getFrameDoc()) {
   if (!pending || !doc || doc !== getFrameDoc()) return false;
   if (!scrollToRenderedAnnotationHighlight(doc, pending.annotationId, pending.targetIndex)) return false;
   state.pendingHighlightNavigatorJump = null;
+  renderNoteList({ anchorAnnotationId: pending.annotationId, anchorTargetIndex: pending.targetIndex });
   setStatus(`Moved to highlight ${pending.targetIndex + 1}.`);
   return true;
 }
@@ -10690,6 +11110,67 @@ function editAnnotationInline(annotationId, scrollIntoView = false) {
   const escaped = cssEscape(annotationId);
   const note = doc.querySelector(`.reader-side-note[data-annotation-id="${escaped}"]`);
   if (note) beginInlineTextEdit(annotationId, note);
+}
+
+function requestDeleteNavigatorHighlight(entry, anchorElement) {
+  const annotation = state.annotations.find((item) => item.id === entry?.annotationId);
+  if (!annotation || !anchorElement) return;
+  const highlights = annotationHighlightTargets(annotation);
+  if (!annotationHasSideNote(annotation) && highlights.length === 1) {
+    requestDeleteAnnotation(annotation.id, anchorElement);
+    return;
+  }
+  closeDeleteConfirmPopovers();
+  const doc = anchorElement.ownerDocument;
+  const popover = doc.createElement('div');
+  popover.className = 'reader-delete-confirm-popover';
+  popover.setAttribute('role', 'dialog');
+  popover.setAttribute('aria-label', 'Remove highlight');
+  const message = doc.createElement('p');
+  message.textContent = `Remove “${readableSnippet(entry.text, 72)}”?`;
+  const actions = doc.createElement('div');
+  actions.className = 'reader-delete-confirm-actions';
+  const cancel = doc.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = 'Cancel';
+  const confirmButton = doc.createElement('button');
+  confirmButton.type = 'button';
+  confirmButton.className = 'danger';
+  confirmButton.textContent = 'Remove';
+  actions.append(cancel, confirmButton);
+  popover.append(message, actions);
+  doc.body.append(popover);
+  positionDeleteConfirmPopover(doc, popover, anchorElement);
+  installInlineConfirmPopover(popover, anchorElement, {
+    cancelButton: cancel,
+    confirmButton,
+    onConfirm: () => removeNavigatorHighlight(entry.annotationId, entry.targetIndex)
+  });
+}
+
+async function removeNavigatorHighlight(annotationId, targetIndex) {
+  await flushPendingAnnotationBlockSave(annotationId);
+  const annotation = state.annotations.find((item) => item.id === annotationId);
+  if (!annotation || !Number.isInteger(Number(targetIndex))) return;
+  const highlights = annotationHighlightTargets(annotation);
+  if (!highlights.some((entry) => entry.index === Number(targetIndex))) return;
+  if (!annotationHasSideNote(annotation) && highlights.length <= 1) {
+    await deleteAnnotation(annotationId);
+    return;
+  }
+  const before = cloneAnnotation(annotation);
+  const payload = annotationWithRemovedHighlight(annotation, Number(targetIndex));
+  const updated = await storage.updateAnnotation(state.docId, annotationId, payload);
+  recordAnnotationHistory('highlight removal', before, updated, annotationId);
+  state.annotations = state.annotations.map((item) => item.id === annotationId ? updated : item);
+  state.activeAnnotationId = annotationId;
+  if (state.pendingHighlightNavigatorJump?.annotationId === annotationId
+    && state.pendingHighlightNavigatorJump?.targetIndex === Number(targetIndex)) {
+    state.pendingHighlightNavigatorJump = null;
+  }
+  renderAnnotations();
+  renderNoteList({ anchorAnnotationId: annotationId });
+  setStatus('Highlight removed.');
 }
 
 function requestDeleteAnnotation(annotationId, anchorElement) {
