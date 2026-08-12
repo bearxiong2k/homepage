@@ -1269,9 +1269,14 @@ function previewPanelResize() {
   for (const [, record] of orderedPageRecords()) {
     const viewport = record.page.getViewport({ scale: previewZoomScale });
     setPageDimensions(record, viewport, { surface: false });
+    const previewFactor = previewScaleFactor(previewZoomScale, record.cssScale);
     record.pageEl.style.setProperty(
       '--pdf-zoom-resize-preview-factor',
-      String(previewScaleFactor(previewZoomScale, record.cssScale))
+      String(previewFactor)
+    );
+    record.pageEl.style.setProperty(
+      '--pdf-zoom-resize-preview-inverse-factor',
+      String(1 / Math.max(0.01, previewFactor))
     );
     record.pageEl.classList.add('is-zoom-resize-preview');
   }
@@ -1374,6 +1379,7 @@ function clearZoomResizePreview(options = {}) {
   for (const [, record] of orderedPageRecords()) {
     record.pageEl.classList.remove('is-zoom-resize-preview');
     record.pageEl.style.removeProperty('--pdf-zoom-resize-preview-factor');
+    record.pageEl.style.removeProperty('--pdf-zoom-resize-preview-inverse-factor');
     if (!options.restoreCommittedGeometry) continue;
     const viewport = record.page.getViewport({ scale: record.cssScale });
     setPageDimensions(record, viewport);

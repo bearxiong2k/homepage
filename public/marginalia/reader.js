@@ -316,6 +316,7 @@ const MIN_VISIBLE_NOTE_WIDTH = 48;
 const QUICK_MARK_COLORS = ['clip-color-0', 'clip-color-1', 'clip-color-2', 'clip-color-3', 'clip-color-4'];
 const QUICK_MARK_COLOR_VALUES = ['#f2d48d', '#b7d8ff', '#b9e4c4', '#ffc2c7', '#d8c6ff'];
 const QUICK_MARK_ASSET_URLS = QUICK_MARK_COLORS.map((_, index) => new URL(`assets/binder-clip-${index}.png`, location.href).href);
+const QUICK_MARK_VIEWPORT_SIZE = 40;
 const MAX_QUICK_MARKS = 8;
 const READER_FRAME_PROGRESS_TIMEOUT_MS = 15000;
 const READER_FRAME_HARD_TIMEOUT_MS = 120000;
@@ -2508,9 +2509,11 @@ function syncReaderFrameZoom() {
   const sourceZoom = isPdf
     ? SPLIT_PAGE_ZOOM_DEFAULT
     : state.htmlSourceZoom;
-  applyReaderFrameZoom(els.frame, state.readerPageZoom, sourceZoom);
+  const geometry = applyReaderFrameZoom(els.frame, state.readerPageZoom, sourceZoom);
   if (!state.iframeLoaded) return;
   const doc = getFrameDoc();
+  const clipSize = QUICK_MARK_VIEWPORT_SIZE / Math.max(0.01, geometry.frameScale);
+  doc.documentElement.style.setProperty('--reader-quick-clip-size', `${clipSize}px`);
   if (isPdf) doc.documentElement.style.setProperty('--reader-app-zoom', String(state.readerPageZoom));
   else doc.documentElement.style.removeProperty('--reader-app-zoom');
 }
@@ -4859,14 +4862,15 @@ function startQuickMarkInlineDrag(event, markId) {
   const mark = state.quickMarks.find((item) => item.id === markId);
   if (!mark) return;
   const frameRect = els.frame.getBoundingClientRect();
+  const startPoint = readerFramePointInParent(event.clientX, event.clientY, frameRect);
   const dragSource = event.currentTarget;
   startQuickMarkDrag({
     pointerId: event.pointerId,
     source: 'inline',
     markId,
     colorIndex: mark.colorIndex,
-    startX: frameRect.left + event.clientX,
-    startY: frameRect.top + event.clientY
+    startX: startPoint.x,
+    startY: startPoint.y
   });
   bindInlineQuickMarkDragSource(dragSource, event.pointerId);
 }
@@ -4878,10 +4882,11 @@ function bindInlineQuickMarkDragSource(dragSource, pointerId) {
   bindQuickMarkDragSource(dragSource);
   const frameRect = els.frame.getBoundingClientRect();
   const normalizeFrameEvent = (frameEvent) => {
+    const point = readerFramePointInParent(frameEvent.clientX, frameEvent.clientY, frameRect);
     return {
       pointerId: frameEvent.pointerId,
-      clientX: frameRect.left + frameEvent.clientX,
-      clientY: frameRect.top + frameEvent.clientY,
+      clientX: point.x,
+      clientY: point.y,
       preventDefault: () => frameEvent.preventDefault()
     };
   };
@@ -5056,6 +5061,15 @@ function renderQuickMarkGhost() {
   session.renderedY = nextY;
   ghost.style.setProperty('--quick-mark-ghost-x', `${nextX}px`);
   ghost.style.setProperty('--quick-mark-ghost-y', `${nextY}px`);
+}
+
+function readerFramePointInParent(clientX, clientY, frameRect = els.frame.getBoundingClientRect()) {
+  const scaleX = frameRect.width / Math.max(1, els.frame.clientWidth || frameRect.width || 1);
+  const scaleY = frameRect.height / Math.max(1, els.frame.clientHeight || frameRect.height || 1);
+  return {
+    x: frameRect.left + Number(clientX) * scaleX,
+    y: frameRect.top + Number(clientY) * scaleY
+  };
 }
 
 function isPointOverElement(clientX, clientY, element) {
@@ -6866,10 +6880,11 @@ function injectReaderStyles(doc) {
     .reader-jump-note-button[hidden] { display: none !important; }
     .reader-quick-clip-layer { position: absolute; z-index: 17; inset: 0 auto auto 0; width: 0; height: 0; pointer-events: none; }
     .reader-quick-clip-layer.is-pdf-page-layer { inset: 0; width: 100%; height: 100%; }
-    .reader-quick-clip { position: absolute; display: grid; place-items: center; width: 40px; height: 40px; border: 0; border-radius: 0; background: transparent; box-shadow: none; transform: translate(-50%, -50%); pointer-events: auto; cursor: grab; }
+    .reader-quick-clip { position: absolute; display: grid; place-items: center; width: var(--reader-quick-clip-size, 40px); height: var(--reader-quick-clip-size, 40px); border: 0; border-radius: 0; background: transparent; box-shadow: none; transform: translate(-50%, -50%); pointer-events: auto; cursor: grab; }
     .reader-quick-clip:active { cursor: grabbing; }
-    .reader-quick-clip.is-dragging { opacity: 0; pointer-events: none; }
-    .reader-quick-clip::before { content: ""; display: block; width: 40px; height: 40px; background: var(--clip-image, url("${cssString(QUICK_MARK_ASSET_URLS[0])}")) center / contain no-repeat; filter: drop-shadow(0 2px 3px rgba(15, 23, 42, .26)); }
+    .reader-quick-clip.is-dragging { opacity: .22; pointer-events: none; }
+    .reader-quick-clip::before { content: ""; display: block; width: 100%; height: 100%; background: var(--clip-image, url("${cssString(QUICK_MARK_ASSET_URLS[0])}")) center / contain no-repeat; filter: drop-shadow(0 2px 3px rgba(15, 23, 42, .26)); }
+    .pdf-page.is-zoom-resize-preview .reader-quick-clip::before { transform: scale(var(--pdf-zoom-resize-preview-inverse-factor, 1)); }
     .clip-color-0 { --clip-color: #f2d48d; --clip-image: url("${cssString(QUICK_MARK_ASSET_URLS[0])}"); }
     .clip-color-1 { --clip-color: #b7d8ff; --clip-image: url("${cssString(QUICK_MARK_ASSET_URLS[1])}"); }
     .clip-color-2 { --clip-color: #b9e4c4; --clip-image: url("${cssString(QUICK_MARK_ASSET_URLS[2])}"); }
