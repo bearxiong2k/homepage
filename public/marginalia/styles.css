@@ -1054,6 +1054,39 @@ body.has-pinned-note .notes-tab-arrow {
   min-height: var(--split-page-viewport-height);
 }
 
+.split-jump-note-button {
+  position: fixed;
+  z-index: 43;
+  left: 18px;
+  border: 1px solid #b98b3d;
+  border-radius: 999px;
+  padding: 0.42rem 0.62rem;
+  background: #fff5bd;
+  color: #5d3700;
+  box-shadow: 0 8px 22px rgba(52, 38, 18, 0.18);
+  cursor: pointer;
+  font: 12px/1.2 ui-sans-serif, system-ui, sans-serif;
+}
+
+.split-jump-note-button[data-direction="above"] {
+  top: 18px;
+  bottom: auto;
+}
+
+.split-jump-note-button[data-direction="below"] {
+  top: auto;
+  bottom: 18px;
+}
+
+.split-jump-note-button[hidden] {
+  display: none !important;
+}
+
+.split-jump-note-button:focus-visible {
+  outline: 2px solid #7a3d00;
+  outline-offset: 2px;
+}
+
 .split-side-note {
   position: absolute;
   left: 12px;

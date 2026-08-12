@@ -92,6 +92,7 @@ const state = {
   navigatorUndockedWindowSize: null,
   navigatorSurfaceResizeRaf: 0,
   sideNoteLayoutRaf: 0,
+  jumpToNoteRaf: 0,
   pendingTextBlockFocusAnnotationId: null,
   splitPageZoom: SPLIT_PAGE_ZOOM_DEFAULT
 };
@@ -108,7 +109,8 @@ const els = {
   dockNotesNavigatorBtn: document.querySelector('#dockNotesNavigatorBtn'),
   rightPanel: document.querySelector('#rightPanel'),
   toggleNotesBtn: document.querySelector('#toggleNotesBtn'),
-  notesPanelResizer: document.querySelector('#notesPanelResizer')
+  notesPanelResizer: document.querySelector('#notesPanelResizer'),
+  jumpToNoteBtn: document.querySelector('#splitJumpToNoteBtn')
 };
 
 init();
@@ -132,6 +134,7 @@ function init() {
     return;
   }
   els.scroller.addEventListener('scroll', onNotesScroll, { passive: true });
+  els.jumpToNoteBtn?.addEventListener('click', jumpToSelectedSplitSideNote);
   els.toggleNotesBtn.addEventListener('click', toggleNavigator);
   els.notesPanelResizer?.addEventListener('pointerdown', onNotesPanelResizerPointerDown);
   els.notesPanelResizer?.addEventListener('keydown', onNotesPanelResizerKeyDown);
@@ -164,6 +167,7 @@ function init() {
   window.addEventListener('beforeunload', () => {
     if (state.navigatorSurfaceResizeRaf) cancelAnimationFrame(state.navigatorSurfaceResizeRaf);
     if (state.sideNoteLayoutRaf) cancelAnimationFrame(state.sideNoteLayoutRaf);
+    if (state.jumpToNoteRaf) cancelAnimationFrame(state.jumpToNoteRaf);
     cancelRemoteScrollFollower();
     state.channel?.post('close-notes');
     storage.revokeAllNoteImageUrls?.();
@@ -450,6 +454,75 @@ function layoutSplitSideNotes() {
     entry.note.style.zIndex = String(entry.zIndex);
     entry.note.classList.toggle('is-overlapping', entry.overlapping);
   });
+  syncSplitJumpToNoteButton();
+}
+
+function splitSelectedNoteJumpDirection(noteRect, viewportRect) {
+  const noteTop = Number(noteRect?.top);
+  const noteBottom = Number(noteRect?.bottom);
+  const viewportTop = Number(viewportRect?.top);
+  const viewportBottom = Number(viewportRect?.bottom);
+  if (![noteTop, noteBottom, viewportTop, viewportBottom].every(Number.isFinite)) return null;
+  if (noteBottom >= viewportTop && noteTop <= viewportBottom) return null;
+  return noteBottom < viewportTop ? 'above' : 'below';
+}
+
+function requestSplitJumpToNoteSync() {
+  if (state.jumpToNoteRaf) return;
+  state.jumpToNoteRaf = requestAnimationFrame(() => {
+    state.jumpToNoteRaf = 0;
+    syncSplitJumpToNoteButton();
+  });
+}
+
+function syncSplitJumpToNoteButton() {
+  const button = els.jumpToNoteBtn;
+  if (!button || !state.activeAnnotationId) {
+    if (button) button.hidden = true;
+    return;
+  }
+  const note = els.canvas.querySelector(
+    `.split-side-note[data-annotation-id="${cssEscape(state.activeAnnotationId)}"]`
+  );
+  const direction = note
+    ? splitSelectedNoteJumpDirection(note.getBoundingClientRect(), els.scroller.getBoundingClientRect())
+    : null;
+  button.hidden = !direction;
+  if (!direction) {
+    button.removeAttribute('data-direction');
+    return;
+  }
+  button.dataset.direction = direction;
+}
+
+function splitSelectedNoteScrollTop(noteTop, noteHeight, scrollHeight, viewportHeight) {
+  const top = Math.max(0, Number(noteTop) || 0);
+  const height = Math.max(0, Number(noteHeight) || 0);
+  const viewport = Math.max(0, Number(viewportHeight) || 0);
+  const maxScroll = Math.max(0, (Number(scrollHeight) || 0) - viewport);
+  const centeredTop = top - Math.max(0, (viewport - height) / 2);
+  return Math.min(maxScroll, Math.max(0, centeredTop));
+}
+
+function jumpToSelectedSplitSideNote() {
+  if (!state.activeAnnotationId) return false;
+  const note = els.canvas.querySelector(
+    `.split-side-note[data-annotation-id="${cssEscape(state.activeAnnotationId)}"]`
+  );
+  if (!note || note.classList.contains('is-pinned')) return false;
+  cancelRemoteScrollFollower();
+  clearRemoteScrollTarget();
+  state.lastLocalScrollSentAt = Date.now();
+  const scrollY = splitSelectedNoteScrollTop(
+    note.offsetTop,
+    note.offsetHeight,
+    els.scroller.scrollHeight,
+    els.scroller.clientHeight
+  );
+  els.scroller.scrollTop = scrollY;
+  requestSplitJumpToNoteSync();
+  setStatus('Returned to selected note.');
+  return true;
 }
 
 function handleSplitPageZoomShortcut(event) {
@@ -509,6 +582,7 @@ function renderEmptyState(message) {
   empty.className = 'split-notes-empty';
   empty.textContent = message;
   els.canvas.append(empty);
+  syncSplitJumpToNoteButton();
 }
 
 function sideNoteHtml(annotation, metric) {
@@ -1542,6 +1616,7 @@ function alignSplitHighlightToCenter(annotationId, targetIndex) {
 
 function onNotesScroll() {
   const y = Math.max(0, els.scroller.scrollTop || 0);
+  requestSplitJumpToNoteSync();
   if (state.sideNoteRelocation) requestSplitSideNoteLayout();
   if (consumeRemoteScrollEcho(y)) return;
   cancelRemoteScrollFollower();

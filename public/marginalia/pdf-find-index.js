@@ -34,6 +34,17 @@ export function pdfSearchMatchAnchor(pageNumber, visibleState) {
   };
 }
 
+export function pdfSearchProxyVisibility({
+  hasLiveText = false,
+  matchPending = false,
+  pageMaterialized = false,
+  untilFoundSupported = false
+} = {}) {
+  if (hasLiveText) return 'hidden';
+  if (matchPending && pageMaterialized) return 'revealed';
+  return untilFoundSupported ? 'until-found' : 'revealed';
+}
+
 function positiveInteger(value) {
   const number = Math.round(Number(value));
   return Number.isInteger(number) && number > 0 ? number : null;

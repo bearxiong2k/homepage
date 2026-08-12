@@ -17,6 +17,7 @@ import {
 import {
   pdfSearchMatchAnchor,
   pdfSearchPageOrder,
+  pdfSearchProxyVisibility,
   pdfSearchTextFromContent
 } from './pdf-find-index.js';
 import { marginaliaPerformanceTrace } from './performance-trace.js';
@@ -124,7 +125,6 @@ let pdfFindIndexGeneration = 0;
 let pdfFindIndexUrgent = false;
 let pdfFindIndexStartedAt = 0;
 let pdfFindIndexCharacterCount = 0;
-let pdfFindNavigationActive = false;
 let pdfFindNavigationRequestId = 0;
 
 if (params.get('embedded') === 'reader') {
@@ -346,21 +346,22 @@ function syncPdfFindPageSearchability(pageNumber) {
   const pageEl = pdfFindPageElements.get(pageNumber);
   if (!pageEl) return;
   const record = pageRecords.get(pageNumber);
-  if (pageEl.dataset.matchPending === 'true') {
-    if (record) return;
-    delete pageEl.dataset.matchPending;
-  }
   const hasLiveText = record?.pageEl?.dataset?.textLayer === 'ready'
     && Boolean(record.textLayerEl?.textContent?.trim());
-  if (pdfFindNavigationActive && PDF_FIND_UNTIL_FOUND_SUPPORTED) {
-    pageEl.setAttribute('hidden', 'until-found');
-    return;
-  }
-  if (hasLiveText) {
+  const matchPending = pageEl.dataset.matchPending === 'true';
+  if (matchPending && !record) delete pageEl.dataset.matchPending;
+  const visibility = pdfSearchProxyVisibility({
+    hasLiveText,
+    matchPending: matchPending && Boolean(record),
+    pageMaterialized: Boolean(record),
+    untilFoundSupported: PDF_FIND_UNTIL_FOUND_SUPPORTED
+  });
+  if (visibility === 'hidden') {
+    delete pageEl.dataset.matchPending;
     pageEl.setAttribute('hidden', '');
     return;
   }
-  if (PDF_FIND_UNTIL_FOUND_SUPPORTED) {
+  if (visibility === 'until-found') {
     pageEl.setAttribute('hidden', 'until-found');
     return;
   }
@@ -375,7 +376,6 @@ function handlePdfFindShortcut(event) {
 }
 
 function beginPdfFindNavigationSession() {
-  pdfFindNavigationActive = false;
   pdfFindNavigationRequestId += 1;
   for (const [pageNumber, pageEl] of pdfFindPageElements) {
     delete pageEl.dataset.matchPending;
@@ -392,7 +392,6 @@ function handlePdfFindBeforeMatch(event) {
   const matchPage = eventTarget?.closest?.('.pdf-find-page');
   const pageNumber = normalizedPageNumber(matchPage?.dataset?.pageNumber);
   if (!pageNumber) return;
-  pdfFindNavigationActive = true;
   const requestId = ++pdfFindNavigationRequestId;
   matchPage.dataset.matchPending = 'true';
   document.documentElement.dataset.pdfFindNavigation = 'matching';
@@ -450,7 +449,6 @@ function teardownPdfFindIndex() {
   pdfFindPageElements.clear();
   pdfFindIndexFailures.clear();
   pdfFindIndexCharacterCount = 0;
-  pdfFindNavigationActive = false;
   pdfFindNavigationRequestId += 1;
   findIndexEl?.replaceChildren();
   updatePdfFindIndexDiagnostics();
