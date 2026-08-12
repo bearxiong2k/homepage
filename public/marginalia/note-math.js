@@ -47,6 +47,81 @@ export function normalizeNoteMathLiteralBraces(source) {
   return Array.from(text, (character, index) => replacements.get(index) || character).join('');
 }
 
+const COPIED_MATH_TEXT_COMMANDS = new Set([
+  'mbox',
+  'operatorname',
+  'text',
+  'textbf',
+  'textit',
+  'textnormal',
+  'textrm',
+  'textsc',
+  'textsf',
+  'texttt'
+]);
+
+/**
+ * Repairs TeX syntax that CommonMark consumes while copying a rendered ChatGPT
+ * response. This must only run for tokens whose copied delimiters established
+ * that provenance; applying it to authored TeX would make punctuation
+ * ambiguous.
+ */
+export function normalizeCopiedNoteMath(source, { displayMode = false } = {}) {
+  const semantic = restoreCopiedMathSpacing(String(source ?? ''));
+  if (!displayMode) return semantic;
+  return restoreCopiedDisplayStructure(semantic);
+}
+
+function restoreCopiedMathSpacing(source) {
+  let result = '';
+  let pendingTextCommand = false;
+  const textGroupStack = [];
+
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (character === '\\') {
+      const command = source.slice(index + 1).match(/^[A-Za-z]+/);
+      if (command) {
+        result += `\\${command[0]}`;
+        pendingTextCommand = COPIED_MATH_TEXT_COMMANDS.has(command[0]);
+        index += command[0].length;
+        continue;
+      }
+      result += character;
+      if (index + 1 < source.length) {
+        result += source[index + 1];
+        index += 1;
+      }
+      pendingTextCommand = false;
+      continue;
+    }
+    if (character === '{') {
+      const parentIsText = textGroupStack.at(-1) === true;
+      textGroupStack.push(parentIsText || pendingTextCommand);
+      pendingTextCommand = false;
+      result += character;
+      continue;
+    }
+    if (character === '}') {
+      textGroupStack.pop();
+      pendingTextCommand = false;
+      result += character;
+      continue;
+    }
+    if (/\s/.test(character) && pendingTextCommand) {
+      result += character;
+      continue;
+    }
+    if (character === ';' && textGroupStack.at(-1) !== true) {
+      result += '\\;';
+    } else {
+      result += character;
+    }
+    pendingTextCommand = false;
+  }
+  return result;
+}
+
 function bareNoteMathBracesLookLiteral(text, openIndex, closeIndex) {
   const before = previousNonWhitespaceIndex(text, openIndex - 1);
   const after = nextNonWhitespaceIndex(text, closeIndex + 1);
@@ -223,7 +298,7 @@ function noteMathDisplayBlockRule(state, startLine, endLine, silent) {
 
   const token = state.push('note_math_display', 'math', 0);
   token.block = true;
-  token.content = copied ? normalizeCopiedDisplayMath(originalTex) : originalTex;
+  token.content = originalTex;
   token.markup = opening;
   token.map = [startLine, closeLine + 1];
   token.meta = {
@@ -277,7 +352,7 @@ function isLikelyCopiedInlineMath(value) {
   return /^(?:[A-Za-z]|\d+)(?:_(?:[A-Za-z0-9]|\{[A-Za-z0-9]+\}))?$/.test(tex);
 }
 
-function normalizeCopiedDisplayMath(source) {
+function restoreCopiedDisplayStructure(source) {
   return String(source || '').split('\n').map((line) => {
     if (/^\s*={3,}\s*$/.test(line)) return line.replace(/={3,}/, '=');
 
@@ -341,7 +416,10 @@ function renderNoteMathToken(token, katex, escapeHtml) {
     : 'note-markdown-math note-markdown-math-inline';
 
   try {
-    const rendered = katex.renderToString(normalizeNoteMathLiteralBraces(token.content), {
+    const copiedCompatible = token.meta?.copied
+      ? normalizeCopiedNoteMath(token.content, { displayMode })
+      : token.content;
+    const rendered = katex.renderToString(normalizeNoteMathLiteralBraces(copiedCompatible), {
       ...NOTE_MATH_RENDER_OPTIONS,
       macros: { ...NOTE_MATH_MACROS },
       displayMode
