@@ -1481,6 +1481,10 @@ body.has-pinned-note .notes-tab-arrow {
   overflow-y: hidden;
 }
 
+.note-math-small-caps {
+  font-variant-caps: small-caps;
+}
+
 .note-markdown-math-error {
   display: inline-block;
   max-width: 100%;

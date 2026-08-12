@@ -5,9 +5,18 @@ const NOTE_MATH_DELIMITERS = Object.freeze([
   Object.freeze({ open: '$', close: '$', displayMode: false, multiline: false })
 ]);
 
+export const NOTE_MATH_SMALL_CAPS_CLASS = 'note-math-small-caps';
+export const NOTE_MATH_MACROS = Object.freeze({
+  '\\textsc': `\\htmlClass{${NOTE_MATH_SMALL_CAPS_CLASS}}{\\text{#1}}`
+});
+
+export function isTrustedNoteMathHtml(context) {
+  return context?.command === '\\htmlClass' && context.class === NOTE_MATH_SMALL_CAPS_CLASS;
+}
+
 export const NOTE_MATH_RENDER_OPTIONS = Object.freeze({
   throwOnError: false,
-  trust: false,
+  trust: isTrustedNoteMathHtml,
   output: 'htmlAndMathml',
   strict: 'ignore',
   maxExpand: 1000,
@@ -59,6 +68,32 @@ export function noteMathMatchAt(source, startIndex = 0) {
       displayMode: delimiter.displayMode,
       open: delimiter.open,
       close: delimiter.close
+    };
+  }
+  return noteTextSmallCapsMatchAt(text, startIndex);
+}
+
+function noteTextSmallCapsMatchAt(text, startIndex) {
+  const command = '\\textsc{';
+  if (!text.startsWith(command, startIndex)) return null;
+  let depth = 1;
+  for (let index = startIndex + command.length; index < text.length; index += 1) {
+    if (text[index] === '\n') return null;
+    if (isEscaped(text, index)) continue;
+    if (text[index] === '{') depth += 1;
+    if (text[index] !== '}') continue;
+    depth -= 1;
+    if (depth > 0) continue;
+    const end = index + 1;
+    const raw = text.slice(startIndex, end);
+    return {
+      start: startIndex,
+      end,
+      raw,
+      tex: raw,
+      displayMode: false,
+      open: '\\textsc',
+      close: '}'
     };
   }
   return null;
@@ -265,6 +300,7 @@ function renderNoteMathToken(token, katex, escapeHtml) {
   try {
     const rendered = katex.renderToString(String(token.content ?? ''), {
       ...NOTE_MATH_RENDER_OPTIONS,
+      macros: { ...NOTE_MATH_MACROS },
       displayMode
     });
     if (/\bclass=["'][^"']*\bkatex-error\b/.test(rendered)) {

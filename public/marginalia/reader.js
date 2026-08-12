@@ -6931,6 +6931,7 @@ function injectReaderStyles(doc) {
     .reader-side-note-image-tools label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .35rem; }
     .reader-side-note-image-tools input { min-width: 0; border: 1px solid #d8c7a8; border-radius: 4px; padding: .18rem .3rem; background: #fffdf8; color: #151515; }
     .note-markdown-math-display { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+    .note-math-small-caps { font-variant-caps: small-caps; }
     .note-markdown-math-error { display: inline-block; max-width: 100%; color: #9b2f23; overflow-wrap: anywhere; }
     .note-markdown-mermaid { box-sizing: border-box; display: block; max-width: 100%; margin: .55rem 0; padding: .45rem; overflow: auto; border: 1px solid rgba(216,199,168,.72); border-radius: 5px; background: rgba(255,253,248,.78); }
     .note-markdown-mermaid svg { display: block; max-width: none !important; height: auto; margin-inline: auto; }
