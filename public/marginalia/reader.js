@@ -6940,6 +6940,7 @@ function injectReaderStyles(doc) {
     .note-markdown-mermaid-error pre { margin-bottom: 0; }
     .note-markdown pre { max-width: 100%; overflow: auto; padding: .45rem; border-radius: 4px; background: rgba(52,38,18,.06); }
     .note-markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; overflow-wrap: anywhere; }
+    .note-markdown :not(pre) > code { padding: .08em .3em; border-radius: 3px; background: rgba(52,38,18,.08); color: inherit; line-height: 1.35; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
     .note-markdown a { color: #7a3d00; text-decoration-thickness: .08em; text-underline-offset: .14em; }
     .reader-side-note-tools { position: sticky; z-index: 4; top: .2rem; left: 0; display: flex; flex-wrap: wrap; width: fit-content; max-width: 100%; gap: 3px; margin: 0 0 .35rem 0; padding: .16rem; border: 1px solid rgba(216, 199, 168, .88); border-radius: 5px; background: rgba(255, 253, 248, .94); box-shadow: 0 6px 16px rgba(52, 38, 18, .12); opacity: 1; transition: opacity 120ms ease; }
     .reader-side-note:not(.is-active):not(.is-editing) .reader-side-note-tools { opacity: .78; }

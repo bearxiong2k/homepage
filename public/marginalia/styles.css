@@ -1571,6 +1571,16 @@ body.has-pinned-note .notes-tab-arrow {
   overflow-wrap: anywhere;
 }
 
+.note-markdown :not(pre) > code {
+  padding: 0.08em 0.3em;
+  border-radius: 3px;
+  background: rgba(52, 38, 18, 0.08);
+  color: inherit;
+  line-height: 1.35;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
 .note-markdown a {
   color: #7a3d00;
   text-decoration-thickness: 0.08em;
