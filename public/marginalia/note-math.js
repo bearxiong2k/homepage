@@ -24,6 +24,49 @@ export const NOTE_MATH_RENDER_OPTIONS = Object.freeze({
   errorColor: '#b42318'
 });
 
+export function normalizeNoteMathLiteralBraces(source) {
+  const text = String(source ?? '')
+    .replace(/\\left\s*\{/g, '\\left\\{')
+    .replace(/\\right\s*\}/g, '\\right\\}');
+  const stack = [];
+  const replacements = new Map();
+  for (let index = 0; index < text.length; index += 1) {
+    if (isEscaped(text, index)) continue;
+    if (text[index] === '{') {
+      stack.push(index);
+      continue;
+    }
+    if (text[index] !== '}' || !stack.length) continue;
+    const openIndex = stack.pop();
+    if (!stack.length && bareNoteMathBracesLookLiteral(text, openIndex, index)) {
+      replacements.set(openIndex, '\\{');
+      replacements.set(index, '\\}');
+    }
+  }
+  if (!replacements.size) return text;
+  return Array.from(text, (character, index) => replacements.get(index) || character).join('');
+}
+
+function bareNoteMathBracesLookLiteral(text, openIndex, closeIndex) {
+  const before = previousNonWhitespaceIndex(text, openIndex - 1);
+  const after = nextNonWhitespaceIndex(text, closeIndex + 1);
+  const opensAtDelimiterBoundary = before < 0 || /[=,:;([<>+\-*/|&!?]/.test(text[before]);
+  const closesAtDelimiterBoundary = after >= text.length || /[.,;:)\]<>+\-*/=|&!?_^]/.test(text[after]);
+  return opensAtDelimiterBoundary && closesAtDelimiterBoundary;
+}
+
+function previousNonWhitespaceIndex(text, fromIndex) {
+  let index = fromIndex;
+  while (index >= 0 && /\s/.test(text[index])) index -= 1;
+  return index;
+}
+
+function nextNonWhitespaceIndex(text, fromIndex) {
+  let index = fromIndex;
+  while (index < text.length && /\s/.test(text[index])) index += 1;
+  return index;
+}
+
 export function installNoteMath(md, { katex } = {}) {
   if (!md?.block?.ruler || !md?.core?.ruler || !md?.inline?.ruler || !md?.renderer?.rules) {
     throw new TypeError('A markdown-it instance is required.');
@@ -298,7 +341,7 @@ function renderNoteMathToken(token, katex, escapeHtml) {
     : 'note-markdown-math note-markdown-math-inline';
 
   try {
-    const rendered = katex.renderToString(String(token.content ?? ''), {
+    const rendered = katex.renderToString(normalizeNoteMathLiteralBraces(token.content), {
       ...NOTE_MATH_RENDER_OPTIONS,
       macros: { ...NOTE_MATH_MACROS },
       displayMode
