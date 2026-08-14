@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'marginalia-static-';
-const APP_VERSION = '20260814-150311';
+const APP_VERSION = '20260814-154240';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 const PDFJS_CMAP_ASSETS = [
   '78-EUC-H.bcmap',
@@ -265,6 +265,7 @@ const DEFERRED_ASSETS = [
   './pdf-page-window.js',
   './pdf-zoom-lock.js',
   './ink-eraser.js',
+  './ink-canvas-presentation.js',
   './target-resolution.js',
   './assets/binder-clip-0.png',
   './assets/binder-clip-1.png',

@@ -23,6 +23,10 @@ import {
   commitPendingEraseStrokes
 } from './ink-eraser.js';
 import {
+  inkStrokesPresentationRevision,
+  presentInkCanvasBitmap
+} from './ink-canvas-presentation.js';
+import {
   annotationPdfPageIndexes,
   annotationPrimaryPdfPageNumber,
   pdfPageIndexFromTarget,
@@ -12481,17 +12485,35 @@ function drawInkSurface(canvas, strokes, activeStroke = null, options = {}) {
     prepareInkCanvasContext(ctx, ratio, metrics);
     ctx.drawImage(cache.canvas, 0, 0, targetWidth, targetHeight, 0, 0, metrics.width, metrics.height);
     if (active) drawInkStrokes(ctx, metrics, [active]);
+    presentInkCanvasBitmap(canvas, {
+      revision: active
+        ? `${cache.presentationRevision}:active:${inkStrokesPresentationRevision([active])}`
+        : cache.presentationRevision,
+      width: metrics.width,
+      height: metrics.height,
+      hasContent: Boolean(strokes.length || active)
+    });
     return;
   }
 
   prepareInkCanvasContext(ctx, ratio, metrics);
-  drawInkStrokes(ctx, metrics, [...strokes, active].filter((stroke) => stroke && !isPendingEraseStroke(stroke)));
+  const visibleStrokes = [...strokes, active].filter((stroke) => stroke && !isPendingEraseStroke(stroke));
+  drawInkStrokes(ctx, metrics, visibleStrokes);
+  const erasedStrokes = pendingEraseStrokes?.size
+    ? strokes.filter((stroke) => isPendingEraseStroke(stroke))
+    : [];
   if (pendingEraseStrokes?.size) {
     ctx.save();
     ctx.globalAlpha = 0.18;
-    drawInkStrokes(ctx, metrics, strokes.filter((stroke) => isPendingEraseStroke(stroke)));
+    drawInkStrokes(ctx, metrics, erasedStrokes);
     ctx.restore();
   }
+  presentInkCanvasBitmap(canvas, {
+    revision: `${inkStrokesPresentationRevision(visibleStrokes)}:erased:${inkStrokesPresentationRevision(erasedStrokes)}`,
+    width: metrics.width,
+    height: metrics.height,
+    hasContent: Boolean(visibleStrokes.length || erasedStrokes.length)
+  });
 }
 
 function prepareInkCanvasContext(ctx, ratio, metrics) {
@@ -12530,7 +12552,19 @@ function committedInkSurfaceCache(canvas, strokes, metrics, ratio, targetWidth, 
   const layerCtx = layer.getContext('2d');
   prepareInkCanvasContext(layerCtx, ratio, metrics);
   drawInkStrokes(layerCtx, metrics, strokes);
-  const cache = { canvas: layer, strokes, signature, width: targetWidth, height: targetHeight, ratio };
+  const contentChanged = !existing || existing.strokes !== strokes || existing.signature !== signature;
+  const presentationRevision = contentChanged
+    ? (existing?.presentationRevision || 0) + 1
+    : existing.presentationRevision || 1;
+  const cache = {
+    canvas: layer,
+    strokes,
+    signature,
+    width: targetWidth,
+    height: targetHeight,
+    ratio,
+    presentationRevision
+  };
   inkSurfaceCache.set(canvas, cache);
   return cache;
 }
@@ -12579,9 +12613,8 @@ function commitSideInkStrokeToRenderCache(canvas, strokes, stroke) {
     layerCtx.imageSmoothingQuality = 'high';
     drawInkStrokes(layerCtx, metrics, [stroke]);
     previous.signature = committedInkSurfaceSignature(strokes);
-    const ctx = canvas.getContext('2d');
-    prepareInkCanvasContext(ctx, ratio, metrics);
-    ctx.drawImage(previous.canvas, 0, 0, targetWidth, targetHeight, 0, 0, metrics.width, metrics.height);
+    previous.presentationRevision = (previous.presentationRevision || 0) + 1;
+    drawInkSurface(canvas, strokes, null, { useCommittedCache: true });
     return;
   }
   drawInkSurface(canvas, strokes, null, { useCommittedCache: true });
@@ -12712,7 +12745,10 @@ function drawInkPreview(canvas, ink) {
   if (!canvas?.isConnected) return;
   const wrap = canvas.closest?.('.note-card-ink-wrap') || canvas.parentElement;
   if (wrap) wrap.style.height = `${navigatorInkPreviewHeight(ink, wrap)}px`;
-  drawInkSurface(canvas, ink?.strokes || [], null, { backingRatio: INK_PREVIEW_BACKING_RATIO });
+  drawInkSurface(canvas, ink?.strokes || [], null, {
+    backingRatio: INK_PREVIEW_BACKING_RATIO,
+    useCommittedCache: true
+  });
 }
 
 function requestNavigatorInkPreviewRedraw() {

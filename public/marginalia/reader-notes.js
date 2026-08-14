@@ -2,6 +2,10 @@ import { createReaderSessionChannel } from './reader-session-channel.js';
 import { createStorageAdapter } from './storage-adapter.js';
 import { decodeInkForRuntime } from './ink-codec.js';
 import {
+  inkStrokesPresentationRevision,
+  presentInkCanvasBitmap
+} from './ink-canvas-presentation.js';
+import {
   alignNoteMarkdownRenderedAnchor,
   analyzeNoteMarkdown,
   captureNoteMarkdownEditAnchor,
@@ -2273,10 +2277,17 @@ function drawSplitInkCanvas(canvas, strokes, activeStroke = null) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const scale = Math.max(1, rect.width) / INK_SPACE.width;
+  const renderedStrokes = [...strokes, activeStroke].filter(Boolean);
   ctx.save();
   ctx.scale(scale, scale);
-  for (const stroke of [...strokes, activeStroke].filter(Boolean)) drawSplitStroke(ctx, stroke);
+  for (const stroke of renderedStrokes) drawSplitStroke(ctx, stroke);
   ctx.restore();
+  presentInkCanvasBitmap(canvas, {
+    revision: inkStrokesPresentationRevision(renderedStrokes),
+    width: rect.width,
+    height: rect.height,
+    hasContent: Boolean(renderedStrokes.length)
+  });
 }
 
 function drawSplitStroke(ctx, stroke) {
