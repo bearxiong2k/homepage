@@ -1473,7 +1473,10 @@ function configureReaderFrameSandbox(sourceType) {
 
 async function fetchAnnotations(docId) {
   const annotations = await storage.getAnnotations(docId);
-  return Promise.all((annotations || []).map((annotation) => backfillAnnotationInkHeights(docId, annotation)));
+  const hydrated = await Promise.all(
+    (annotations || []).map((annotation) => backfillAnnotationInkHeights(docId, annotation))
+  );
+  return hydrated.map(annotationWithRuntimeInk);
 }
 
 async function backfillAnnotationInkHeights(docId, annotation) {

@@ -1,5 +1,6 @@
 import { createReaderSessionChannel } from './reader-session-channel.js';
 import { createStorageAdapter } from './storage-adapter.js';
+import { decodeInkForRuntime } from './ink-codec.js';
 import {
   alignNoteMarkdownRenderedAnchor,
   analyzeNoteMarkdown,
@@ -202,7 +203,9 @@ function handleSessionMessage(envelope) {
 function applySourceState(payload, sentAt = 0) {
   const initialState = !state.hasSourceState;
   state.hasSourceState = true;
-  state.annotations = Array.isArray(payload.annotations) ? payload.annotations : [];
+  state.annotations = Array.isArray(payload.annotations)
+    ? payload.annotations.map(decodeSplitAnnotationInkForRuntime)
+    : [];
   state.highlightEntries = Array.isArray(payload.highlightEntries) ? payload.highlightEntries : [];
   if (state.sideNoteRelocation
     && !state.annotations.some((annotation) => annotation.id === state.sideNoteRelocation.annotationId)) {
@@ -238,6 +241,24 @@ function applySourceState(payload, sentAt = 0) {
   focusPendingSplitTextBlock();
   if (initialState) applySourceScroll(state.sourceScrollY, sentAt);
   setStatus(splitNoteAnnotations().length ? 'Split notes synced.' : 'No notes in this source.');
+}
+
+function decodeSplitAnnotationInkForRuntime(annotation) {
+  if (!annotation?.note) return annotation;
+  const note = annotation.note;
+  const blocks = Array.isArray(note.blocks)
+    ? note.blocks.map((block) => (
+      block?.type === 'ink' ? { ...block, ink: decodeInkForRuntime(block.ink) } : block
+    ))
+    : note.blocks;
+  return {
+    ...annotation,
+    note: {
+      ...note,
+      ink: decodeInkForRuntime(note.ink),
+      ...(Array.isArray(blocks) ? { blocks } : {})
+    }
+  };
 }
 
 function renderSideNotes() {
