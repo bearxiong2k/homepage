@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'marginalia-static-';
-const APP_VERSION = '20260814-154240';
+const APP_VERSION = '20260904-012810';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 const PDFJS_CMAP_ASSETS = [
   '78-EUC-H.bcmap',
@@ -252,6 +252,7 @@ const DEFERRED_ASSETS = [
   './reader-notes.js',
   './reader-session-channel.js',
   './split-scroll-sync.js',
+  './navigator-scroll-sync.js',
   './split-page-zoom.js',
   './side-note-layout.js',
   './side-note-relocation.js',

@@ -709,10 +709,12 @@ body.has-pinned-note .notes-tab-arrow {
 }
 
 .note-drawer-body {
+  display: flex;
+  flex-direction: column;
   height: 100%;
   margin-left: 0;
   padding: 16px;
-  overflow: auto;
+  overflow: hidden;
   overscroll-behavior: none;
 }
 
@@ -868,12 +870,16 @@ body.has-pinned-note .notes-tab-arrow {
 }
 
 .html-source-toolbar button {
+  flex: 0 0 auto;
   min-width: 28px;
   padding: 0 6px;
+  white-space: nowrap;
 }
 
-.html-source-toolbar input {
+.html-source-toolbar input[type="text"] {
+  flex: 0 1 78px;
   width: 78px;
+  min-width: 54px;
   padding: 0 6px;
   text-align: center;
 }
@@ -1028,7 +1034,8 @@ body.has-pinned-note .notes-tab-arrow {
 }
 
 .split-notes-body .drawer-head {
-  padding-right: 40px;
+  flex-wrap: wrap;
+  padding-right: 54px;
 }
 
 .split-notes-scroller {
@@ -1852,8 +1859,14 @@ textarea {
 
 .note-list {
   display: grid;
+  flex: 1;
+  min-height: 0;
+  align-content: start;
   gap: 10px;
   margin-top: 12px;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: none;
 }
 
 .note-card {

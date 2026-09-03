@@ -30,6 +30,7 @@ import {
   clampSplitScrollPosition,
   nextSplitScrollPosition
 } from './split-scroll-sync.js';
+import { createNavigatorScrollSync } from './navigator-scroll-sync.js';
 import { orderAnnotationsByLinkedPosition, planSideNoteStack } from './side-note-layout.js';
 import {
   createSideNoteRelocation,
@@ -50,6 +51,8 @@ const state = {
   channel: null,
   annotations: [],
   highlightEntries: [],
+  navigatorAnchors: [],
+  navigatorScrollSync: null,
   metricsById: new Map(),
   activeAnnotationId: null,
   sideNoteRelocation: null,
@@ -139,6 +142,11 @@ function init() {
     return;
   }
   els.scroller.addEventListener('scroll', onNotesScroll, { passive: true });
+  els.scroller.addEventListener('wheel', onSplitNavigatorSourceInput, { passive: true });
+  els.scroller.addEventListener('touchstart', onSplitNavigatorSourceInput, { passive: true });
+  els.scroller.addEventListener('pointerdown', onSplitNavigatorSourceInput, { passive: true });
+  els.scroller.addEventListener('keydown', onSplitNavigatorSourceInput);
+  installNavigatorScrollSync();
   els.jumpToNoteBtn?.addEventListener('click', jumpToSelectedSplitSideNote);
   els.toggleNotesBtn.addEventListener('click', toggleNavigator);
   els.notesPanelResizer?.addEventListener('pointerdown', onNotesPanelResizerPointerDown);
@@ -174,6 +182,7 @@ function init() {
     if (state.sideNoteLayoutRaf) cancelAnimationFrame(state.sideNoteLayoutRaf);
     if (state.jumpToNoteRaf) cancelAnimationFrame(state.jumpToNoteRaf);
     cancelRemoteScrollFollower();
+    state.navigatorScrollSync?.destroy();
     state.channel?.post('close-notes');
     storage.revokeAllNoteImageUrls?.();
   });
@@ -211,6 +220,7 @@ function applySourceState(payload, sentAt = 0) {
     ? payload.annotations.map(decodeSplitAnnotationInkForRuntime)
     : [];
   state.highlightEntries = Array.isArray(payload.highlightEntries) ? payload.highlightEntries : [];
+  state.navigatorAnchors = Array.isArray(payload.navigatorAnchors) ? payload.navigatorAnchors : [];
   if (state.sideNoteRelocation
     && !state.annotations.some((annotation) => annotation.id === state.sideNoteRelocation.annotationId)) {
     state.sideNoteRelocation = null;
@@ -230,7 +240,7 @@ function applySourceState(payload, sentAt = 0) {
     blockNotes: payload.features?.blockNotes !== false,
     singleBlockTextHighlights: payload.features?.singleBlockTextHighlights !== false
   };
-  state.sourceScrollY = Math.max(0, Number(payload.scrollY) || 0);
+  if (initialState) state.sourceScrollY = Math.max(0, Number(payload.scrollY) || 0);
   state.sourceScrollHeight = Math.max(splitNotesViewport().height, Number(payload.scrollHeight) || 0);
   state.sourceViewportHeight = Math.max(0, Number(payload.viewportHeight) || 0);
   state.inkTool = payload.inkTool === 'eraser' ? 'eraser' : 'pen';
@@ -242,6 +252,7 @@ function applySourceState(payload, sentAt = 0) {
   document.title = payload.documentTitle ? `${payload.documentTitle} - Split Notes` : 'Split Notes - Marginalia';
   renderSideNotes();
   renderNavigator();
+  state.navigatorScrollSync?.invalidate();
   focusPendingSplitTextBlock();
   if (initialState) applySourceScroll(state.sourceScrollY, sentAt);
   setStatus(splitNoteAnnotations().length ? 'Split notes synced.' : 'No notes in this source.');
@@ -1644,6 +1655,8 @@ function onNotesScroll() {
   requestSplitJumpToNoteSync();
   if (state.sideNoteRelocation) requestSplitSideNoteLayout();
   if (consumeRemoteScrollEcho(y)) return;
+  state.sourceScrollY = clampSplitScrollPosition(y, state.sourceScrollHeight, state.sourceViewportHeight);
+  state.navigatorScrollSync?.syncFromSource();
   cancelRemoteScrollFollower();
   state.lastLocalScrollSentAt = Date.now();
   state.pendingScrollY = y;
@@ -1659,6 +1672,8 @@ function onNotesScroll() {
 
 function applySourceScroll(scrollY, sentAt = 0) {
   if (Number(sentAt) && Number(sentAt) < state.lastLocalScrollSentAt) return;
+  state.sourceScrollY = clampSplitScrollPosition(scrollY, state.sourceScrollHeight, state.sourceViewportHeight);
+  state.navigatorScrollSync?.syncFromSource();
   const y = clampSplitScrollPosition(scrollY, els.scroller.scrollHeight, els.scroller.clientHeight);
   if (state.scrollRaf) {
     cancelAnimationFrame(state.scrollRaf);
@@ -1765,6 +1780,44 @@ function clearRemoteScrollTarget() {
   state.remoteScrollTargetUntil = 0;
 }
 
+function installNavigatorScrollSync() {
+  state.navigatorScrollSync = createNavigatorScrollSync({
+    scroller: els.noteList,
+    isEnabled: () => state.hasSourceState && !els.rightPanel.classList.contains('is-collapsed'),
+    getSourceState: () => ({
+      scrollTop: state.sourceScrollY,
+      scrollHeight: state.sourceScrollHeight,
+      clientHeight: state.sourceViewportHeight
+    }),
+    getAnchors: () => state.navigatorAnchors,
+    onNavigateStart: () => {
+      cancelRemoteScrollFollower();
+      clearRemoteScrollTarget();
+      state.lastLocalScrollSentAt = Date.now();
+    },
+    scrollSource: (scrollY) => {
+      cancelRemoteScrollFollower();
+      clearRemoteScrollTarget();
+      if (state.scrollRaf) cancelAnimationFrame(state.scrollRaf);
+      state.scrollRaf = 0;
+      state.lastLocalScrollSentAt = Date.now();
+      state.sourceScrollY = scrollY;
+      state.pendingScrollY = scrollY;
+      const localY = clampSplitScrollPosition(scrollY, els.scroller.scrollHeight, els.scroller.clientHeight);
+      markRemoteScrollTarget(localY);
+      els.scroller.scrollTop = localY;
+      state.channel?.post('notes-scroll', { scrollY });
+    }
+  });
+}
+
+function onSplitNavigatorSourceInput() {
+  state.navigatorScrollSync?.sourceInput();
+  cancelRemoteScrollFollower();
+  clearRemoteScrollTarget();
+  state.lastLocalScrollSentAt = Date.now();
+}
+
 function toggleNavigator() {
   const collapsed = !els.rightPanel.classList.contains('is-collapsed');
   els.rightPanel.classList.toggle('is-collapsed', collapsed);
@@ -1777,6 +1830,8 @@ function toggleNavigator() {
   if (arrow) arrow.textContent = collapsed ? '‹' : '›';
   syncSplitNavigatorLayout();
   scheduleNavigatorSurfaceResize();
+  if (collapsed) state.navigatorScrollSync?.suspend();
+  else state.navigatorScrollSync?.invalidate();
   if (!collapsed) requestAnimationFrame(focusActiveSplitNavigatorCard);
 }
 
@@ -1853,11 +1908,9 @@ function resizeSplitNotesWindowForNavigator(docked) {
 }
 
 function focusActiveSplitNavigatorCard() {
-  if (!state.activeAnnotationId || els.rightPanel.classList.contains('is-collapsed')) return;
-  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(state.activeAnnotationId)}"]`);
-  if (!card) return;
-  card.focus({ preventScroll: true });
-  card.scrollIntoView({ block: 'center', inline: 'nearest' });
+  if (els.rightPanel.classList.contains('is-collapsed')) return;
+  state.navigatorScrollSync?.invalidate();
+  els.noteList.focus({ preventScroll: true });
 }
 
 function onNotesPanelResizerPointerDown(event) {

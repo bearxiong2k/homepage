@@ -69,6 +69,7 @@ import {
   clampSplitScrollPosition,
   nextSplitScrollPosition
 } from './split-scroll-sync.js';
+import { createNavigatorScrollSync } from './navigator-scroll-sync.js';
 import { orderAnnotationsByLinkedPosition, planSideNoteStack } from './side-note-layout.js';
 import {
   createSideNoteRelocation,
@@ -130,6 +131,7 @@ const state = {
   annotationBlockSaveQueues: new Map(),
   annotationBlockSaveRevisions: new Map(),
   navigatorView: 'notes',
+  navigatorScrollSync: null,
   noteNavigatorExpandAll: false,
   expandedNavigatorNoteIds: new Set(),
   collapsedSideNoteIds: new Set(),
@@ -456,6 +458,7 @@ function bindChromeEvents() {
   installFileDropImport();
   installTooltipController(document);
   installNoteDrawerResizeObserver();
+  installNavigatorScrollSync();
   applyNotesTabTop(loadNotesTabTop());
   syncNotesPanelControls();
   syncHistoryControls();
@@ -510,6 +513,7 @@ function suspendReaderLifecycle(reason = 'hidden') {
   state.lifecycleSuspended = true;
   state.lifecycleGeneration += 1;
   state.hiddenAt = Date.now();
+  state.navigatorScrollSync?.suspend();
   window.clearTimeout(state.frameScrollIdleTimer);
   state.frameScrollIdleTimer = 0;
   state.frameScrolling = false;
@@ -538,6 +542,7 @@ function resumeReaderLifecycle(reason = 'visible') {
   const hiddenDuration = state.hiddenAt ? Date.now() - state.hiddenAt : 0;
   state.lifecycleSuspended = false;
   state.lifecycleGeneration += 1;
+  state.navigatorScrollSync?.invalidate();
   const generation = state.lifecycleGeneration;
   state.hiddenAt = 0;
   readerPerformance.mark('resume-start', { reason, generation, hiddenDuration });
@@ -1274,6 +1279,7 @@ function readerUrlForDoc(docId) {
 
 async function loadDocument(docId) {
   if (!docId) return;
+  state.navigatorScrollSync?.suspend();
   const loadStartedAt = readerPerformance.now();
   readerPerformance.mark('document-load-start');
   if (state.docId) await flushAllPendingAnnotationBlockSaves();
@@ -1633,10 +1639,13 @@ async function instrumentIframe() {
     scheduleSplitNotesStateBroadcast(doc);
   });
   doc.defaultView.addEventListener('scroll', () => {
+    state.navigatorScrollSync?.syncFromSource();
     broadcastSplitSourceScroll(doc);
     if (state.sideNoteRelocation) requestSideNoteLayout(doc);
     scheduleFrameScrollWork(doc);
   }, { passive: true });
+  doc.addEventListener('wheel', onNavigatorSourceInput, { passive: true });
+  doc.addEventListener('touchstart', onNavigatorSourceInput, { passive: true });
   doc.addEventListener('load', () => scheduleHighlightOverview(doc), true);
   if (state.currentDocument?.sourceType === 'pdf') {
     doc.addEventListener('pdf-page-ready', (event) => handlePdfPageReady(doc, event));
@@ -1763,6 +1772,7 @@ function scheduleHighlightOverview(doc = getFrameDoc()) {
 }
 
 function renderHighlightOverview(doc = getFrameDoc()) {
+  state.navigatorScrollSync?.invalidate();
   const overview = els.highlightOverview;
   if (!overview || !state.iframeLoaded || !doc || doc !== getFrameDoc()
     || (state.readingMode && !state.readingShowHighlights)) {
@@ -2286,6 +2296,7 @@ function onFrameMouseUp(event) {
 }
 
 function onFramePointerDown(event) {
+  onNavigatorSourceInput();
   if (state.mode !== 'pdf-highlight') return;
   if (!compatibilityFeatureEnabled('pdfRectHighlights')) return;
   const page = event.target?.closest?.('.pdf-page');
@@ -2430,6 +2441,7 @@ async function createPdfRectHighlight(page, rect) {
 }
 
 function onFrameKeyDown(event) {
+  onNavigatorSourceInput();
   if (handleReaderPageZoomShortcut(event)) return;
   if (handleSideNoteKeyboardAction(event)) return;
   if (handleReaderPositionShortcut(event)) return;
@@ -3160,6 +3172,8 @@ function setNotesPanelCollapsed(collapsed) {
   els.rightPanel.classList.toggle('is-collapsed', collapsed);
   syncNotesPanelControls();
   requestNavigatorInkPreviewRedraw();
+  if (collapsed) state.navigatorScrollSync?.suspend();
+  else state.navigatorScrollSync?.invalidate();
   if (state.iframeLoaded) syncFrameNotesPanelOverlayState(getFrameDoc());
   if (!collapsed) requestAnimationFrame(focusActiveNavigatorCard);
 }
@@ -3656,7 +3670,10 @@ function buildSplitNotesSourceState(doc = state.iframeLoaded ? getFrameDoc() : n
     inkPressureEnabled: state.inkPressureEnabled,
     annotations: state.annotations.map(cloneAnnotation),
     annotationMetrics: doc ? splitAnnotationMetrics(doc) : [],
-    highlightEntries: doc ? splitHighlightNavigatorEntries(doc) : []
+    highlightEntries: doc ? splitHighlightNavigatorEntries(doc) : [],
+    navigatorAnchors: doc ? highlightOverviewEntries(doc).map(({ annotationId, targetIndex, documentY }) => ({
+      annotationId, targetIndex, documentY
+    })) : []
   };
 }
 
@@ -8731,6 +8748,42 @@ function installNoteDrawerResizeObserver() {
   state.noteDrawerResizeObserver.observe(els.noteDrawerBody);
 }
 
+function installNavigatorScrollSync() {
+  state.navigatorScrollSync = createNavigatorScrollSync({
+    scroller: els.noteList,
+    isEnabled: () => state.iframeLoaded && !state.lifecycleSuspended && !state.readingMode
+      && !state.splitNotesActive && !els.rightPanel.classList.contains('is-collapsed'),
+    getSourceState: () => {
+      const doc = state.iframeLoaded ? getFrameDoc() : null;
+      return doc?.defaultView ? {
+        scrollTop: doc.defaultView.scrollY,
+        scrollHeight: readerDocumentScrollHeight(doc),
+        clientHeight: doc.defaultView.innerHeight
+      } : null;
+    },
+    getAnchors: () => highlightOverviewEntries(getFrameDoc()),
+    onNavigateStart: () => {
+      cancelSplitRemoteScrollFollower();
+      clearSplitRemoteScrollTarget();
+      state.splitLastLocalScrollSentAt = Date.now();
+    },
+    scrollSource: (scrollY) => {
+      cancelSplitRemoteScrollFollower();
+      clearSplitRemoteScrollTarget();
+      state.splitLastLocalScrollSentAt = Date.now();
+      const view = getFrameDoc()?.defaultView;
+      view?.scrollTo({ left: view.scrollX, top: scrollY, behavior: 'instant' });
+    }
+  });
+}
+
+function onNavigatorSourceInput() {
+  state.navigatorScrollSync?.sourceInput();
+  cancelSplitRemoteScrollFollower();
+  clearSplitRemoteScrollTarget();
+  state.splitLastLocalScrollSentAt = Date.now();
+}
+
 function sideNoteLayoutPosition(doc, annotation, note) {
   if (state.currentDocument?.sourceType !== 'pdf' || !note) {
     return sideNotePosition(doc, annotation);
@@ -10405,11 +10458,9 @@ function restoreNavigatorFocus(snapshot) {
 }
 
 function focusActiveNavigatorCard() {
-  if (!state.activeAnnotationId || els.rightPanel.classList.contains('is-collapsed')) return;
-  const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(state.activeAnnotationId)}"]`);
-  if (!card) return;
-  card.focus({ preventScroll: true });
-  card.scrollIntoView({ block: 'center', inline: 'nearest' });
+  if (els.rightPanel.classList.contains('is-collapsed')) return;
+  state.navigatorScrollSync?.invalidate();
+  els.noteList.focus({ preventScroll: true });
 }
 
 function isNavigatorNoteExpanded(annotationId) {
@@ -10445,7 +10496,7 @@ function toggleNavigatorNoteExpansion(annotationId) {
 }
 
 function captureNavigatorScrollAnchor(annotationId, targetIndex = null) {
-  if (!annotationId || !els.noteDrawerBody) return null;
+  if (!annotationId || !els.noteList) return null;
   const targetSelector = targetIndex == null ? '' : `[data-target-index="${cssEscape(String(targetIndex))}"]`;
   const card = els.noteList.querySelector(`.note-card[data-annotation-id="${cssEscape(annotationId)}"]${targetSelector}`);
   if (!card) return null;
@@ -10453,7 +10504,7 @@ function captureNavigatorScrollAnchor(annotationId, targetIndex = null) {
     annotationId,
     targetIndex: card.dataset.targetIndex || '',
     top: card.getBoundingClientRect().top,
-    scroller: els.noteDrawerBody
+    scroller: els.noteList
   };
 }
 
