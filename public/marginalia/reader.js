@@ -1277,6 +1277,15 @@ function readerUrlForDoc(docId) {
   return urlWithStorage('reader.html', { doc: docId }, state.storageMode);
 }
 
+async function syncReaderWindowTitle(currentDocument) {
+  document.title = `${currentDocument?.title || currentDocument?.id || 'Reader'} - Marginalia`;
+  if (!currentDocument) return;
+  const library = await storage.getCurrentLibraryContext?.();
+  if (state.currentDocument !== currentDocument) return;
+  const entry = library?.entries?.find((item) => item.docId === currentDocument.id);
+  if (entry?.title) document.title = `${entry.title} - Marginalia`;
+}
+
 async function loadDocument(docId) {
   if (!docId) return;
   state.navigatorScrollSync?.suspend();
@@ -1293,6 +1302,7 @@ async function loadDocument(docId) {
   state.docId = docId;
   const currentDocument = state.documents.find((item) => item.id === docId) || await storage.getDocument(docId);
   state.currentDocument = currentDocument;
+  syncReaderWindowTitle(currentDocument).catch(() => {});
   if (!currentDocument) {
     setStatus(`Document not found: ${docId}`, true);
     return;
