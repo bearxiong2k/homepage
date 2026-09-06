@@ -40,7 +40,7 @@ import {
 } from './scroll-position.js';
 import { buildReaderDocumentNotice } from './reader-notice.js';
 import { createReaderSessionChannel, randomSessionId } from './reader-session-channel.js';
-import { currentStorageMode, registerServiceWorker, urlWithStorage } from './runtime.js';
+import { currentStorageMode, registerServiceWorker, setAppWindowTitle, urlWithStorage } from './runtime.js';
 import { APP_VERSION_LABEL, APP_VERSION_SHORT } from './app-version.js';
 import {
   alignNoteMarkdownRenderedAnchor,
@@ -359,6 +359,7 @@ init().catch((error) => {
 });
 
 async function init() {
+  setAppWindowTitle('Reader');
   if (els.appVersion) {
     els.appVersion.textContent = APP_VERSION_SHORT;
     els.appVersion.title = APP_VERSION_LABEL;
@@ -1278,12 +1279,12 @@ function readerUrlForDoc(docId) {
 }
 
 async function syncReaderWindowTitle(currentDocument) {
-  document.title = `${currentDocument?.title || currentDocument?.id || 'Reader'} - Marginalia`;
+  setAppWindowTitle(currentDocument?.title || currentDocument?.id || 'Reader');
   if (!currentDocument) return;
   const library = await storage.getCurrentLibraryContext?.();
   if (state.currentDocument !== currentDocument) return;
   const entry = library?.entries?.find((item) => item.docId === currentDocument.id);
-  if (entry?.title) document.title = `${entry.title} - Marginalia`;
+  if (entry?.title) setAppWindowTitle(entry.title);
 }
 
 async function loadDocument(docId) {

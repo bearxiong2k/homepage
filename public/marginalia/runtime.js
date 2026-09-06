@@ -1,5 +1,24 @@
 import { APP_VERSION, APP_VERSION_LABEL } from './app-version.js';
 
+let appWindowTitleMedia = null;
+let appWindowContextTitle = '';
+
+export function setAppWindowTitle(title) {
+  const contextTitle = String(title || '').trim();
+  appWindowContextTitle = contextTitle;
+  if (!appWindowTitleMedia) {
+    appWindowTitleMedia = window.matchMedia('(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)');
+    appWindowTitleMedia.addEventListener('change', () => setAppWindowTitle(appWindowContextTitle));
+  }
+  // Omit our suffix in app windows, including browsers that ignore application-title.
+  document.title = contextTitle && !appWindowTitleMedia.matches
+    ? `${contextTitle}-Marginalia`
+    : contextTitle || 'Marginalia';
+  // Installed Chromium apps add the manifest name to this contextual title.
+  const applicationTitle = document.querySelector('meta[name="application-title"]');
+  if (applicationTitle) applicationTitle.content = contextTitle;
+}
+
 export function currentStorageMode() {
   return 'indexeddb';
 }

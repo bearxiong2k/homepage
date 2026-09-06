@@ -15,7 +15,7 @@ import {
   placeNoteMarkdownCaret,
   renderNoteMarkdown
 } from './note-markdown.js';
-import { currentStorageMode } from './runtime.js';
+import { currentStorageMode, setAppWindowTitle } from './runtime.js';
 import {
   SPLIT_PAGE_ZOOM_DEFAULT,
   applySplitPageZoomSurface,
@@ -124,6 +124,7 @@ const els = {
 init();
 
 function init() {
+  setAppWindowTitle('Split Notes');
   if (!docId || !sessionId) {
     setStatus('Open split notes from the reader window.', true);
     renderEmptyState('Open split notes from the reader window.');
@@ -249,7 +250,7 @@ function applySourceState(payload, sentAt = 0) {
   state.inkPressureEnabled = payload.inkPressureEnabled !== false;
   document.body.classList.toggle('has-pinned-note', Boolean(state.pinnedAnnotationId));
   document.body.classList.toggle('split-focus-mode', Boolean(state.focusModeAnnotationId));
-  document.title = payload.documentTitle ? `${payload.documentTitle} - Split Notes` : 'Split Notes - Marginalia';
+  setAppWindowTitle(payload.documentTitle ? `${payload.documentTitle} - Split Notes` : 'Split Notes');
   renderSideNotes();
   renderNavigator();
   state.navigatorScrollSync?.invalidate();
