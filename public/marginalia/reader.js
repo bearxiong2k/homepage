@@ -1660,7 +1660,7 @@ async function instrumentIframe() {
   doc.addEventListener('load', () => scheduleHighlightOverview(doc), true);
   if (state.currentDocument?.sourceType === 'pdf') {
     doc.addEventListener('pdf-page-ready', (event) => handlePdfPageReady(doc, event));
-    doc.addEventListener('pdf-page-metrics-change', () => scheduleHighlightOverview(doc));
+    doc.addEventListener('pdf-page-metrics-change', () => handlePdfPageMetricsChange(doc));
     doc.addEventListener('pdf-view-state-change', () => {
       saveReaderScrollPosition(doc, { precise: true });
       scheduleHighlightOverview(doc);
@@ -1719,7 +1719,7 @@ function scheduleFrameScrollWork(doc = getFrameDoc()) {
     state.frameScrolling = false;
     const prunedSideNotes = pruneDetachedPdfSideNotes(doc);
     if (prunedSideNotes && state.activeAnnotationId) syncJumpToNoteButton(doc);
-    if (prunedSideNotes) scheduleHighlightOverview(doc);
+    if (prunedSideNotes) requestSideNoteLayout(doc);
     if (state.pdfDeferredRefreshEffects && state.currentDocument?.sourceType === 'pdf') {
       schedulePdfFrameRefresh(doc);
     }
@@ -1972,6 +1972,12 @@ function finiteHighlightDocumentY(value) {
   if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
+}
+
+function handlePdfPageMetricsChange(doc) {
+  // Divider previews position notes without measuring them; the commit requests layout.
+  if (doc.documentElement.dataset.pdfPanelResize !== 'active') requestSideNoteLayout(doc);
+  scheduleHighlightOverview(doc);
 }
 
 function handlePdfPageReady(doc, event) {
@@ -7588,7 +7594,19 @@ function positionSideNoteLayer(doc, layer = doc.querySelector('.reader-side-note
   const layerWidth = layer.getBoundingClientRect().width || 278;
   const left = scrollX + Math.max(0, doc.defaultView.innerWidth - layerWidth);
   layer.style.left = `${left}px`;
-  layer.style.height = `${Math.max(doc.documentElement.scrollHeight, doc.body.scrollHeight)}px`;
+}
+
+function updateSideNoteLayerHeight(doc, layer, notes) {
+  // The PDF body's normal-flow box includes every virtual page and bottom padding,
+  // but excludes this absolute layer. scrollHeight would retain the layer's old size.
+  const sourceHeight = state.currentDocument?.sourceType === 'pdf'
+    ? doc.defaultView.scrollY + doc.body.getBoundingClientRect().bottom
+    : Math.max(doc.documentElement.scrollHeight, doc.body.scrollHeight);
+  const height = notes.reduce(
+    (bottom, note) => Math.max(bottom, note.top + note.height),
+    Math.max(doc.defaultView.innerHeight, sourceHeight)
+  );
+  layer.style.height = `${Math.ceil(height)}px`;
 }
 
 function updateResponsiveReaderLayout(doc, options = {}) {
@@ -8600,7 +8618,7 @@ function layoutSideNotes(doc) {
     scheduleHighlightOverview(doc);
     return;
   }
-  getSideNoteLayer(doc);
+  const layer = getSideNoteLayer(doc);
   const annotationsById = annotationIndexById();
   const notes = Array.from(doc.querySelectorAll('.reader-side-note'))
     .map((note) => {
@@ -8642,6 +8660,7 @@ function layoutSideNotes(doc) {
     entry.note.style.zIndex = String(entry.zIndex);
     entry.note.classList.toggle('is-overlapping', entry.overlapping);
   });
+  updateSideNoteLayerHeight(doc, layer, notes);
   scheduleHighlightOverview(doc);
   requestAnimationFrame(() => redrawSideInkCanvases(doc));
 }
