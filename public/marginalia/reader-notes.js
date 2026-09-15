@@ -1112,7 +1112,12 @@ function navigatorMeta(metric) {
 
 function onSideNoteClick(event) {
   const note = event.target?.closest?.('.split-side-note');
-  if (!note) return;
+  if (!note) {
+    if (state.focusModeAnnotationId) return;
+    window.getSelection()?.removeAllRanges();
+    state.channel?.post('clear-active-annotation');
+    return;
+  }
   const link = event.target?.closest?.('.split-side-note-body.is-rendered a[href]');
   if (link) {
     event.preventDefault();

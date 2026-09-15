@@ -25,7 +25,6 @@ import {
   horizontalOffsetForCenteredZoom,
   horizontalOffsetForPanelResize,
   normalizePdfViewState,
-  pdfWheelVerticalDelta,
   previewScaleFactor,
   zoomStateForPanelResize
 } from './pdf-zoom-lock.js';
@@ -104,9 +103,6 @@ let pdfWindowScrollIdleTimer = 0;
 let readAheadRequestId = 0;
 let latestAnnotationPagePreparationRequestId = 0;
 let lockedHorizontalScrollLeft = 0;
-let horizontalPanMaxOffset = 0;
-let pendingPdfTiltVerticalDelta = 0;
-let pdfTiltScrollRaf = 0;
 let lastNonReadingViewportWidth = 0;
 let currentPageNumber = 1;
 let lastDispatchedCurrentPageNumber = null;
@@ -181,8 +177,6 @@ window.addEventListener('beforeunload', teardownPdfViewer);
 window.addEventListener('message', handleReaderLifecycleMessage);
 window.addEventListener('resize', scheduleZoomRefresh);
 window.addEventListener('scroll', handlePdfWindowScroll, { passive: true });
-pdfViewport?.addEventListener('scroll', handlePdfViewportScroll, { passive: true });
-pdfViewport?.addEventListener('wheel', handlePdfViewportWheel, { passive: true });
 findIndexEl?.addEventListener('beforematch', handlePdfFindBeforeMatch);
 
 syncHorizontalPanLock();
@@ -1098,6 +1092,12 @@ function rebuildPageMetrics() {
     pageMetrics = [];
     return;
   }
+  // Keep native horizontal bounds intact while virtual page nodes are replaced.
+  const contentWidth = orderedPageRecords().reduce(
+    (width, [, record]) => Math.max(width, Number.parseFloat(record.pageEl.style.width) || 0),
+    0
+  );
+  root.style.width = `${contentWidth}px`;
   const rootRect = root.getBoundingClientRect();
   const rootStyle = getComputedStyle(root);
   const paddingTop = Number.parseFloat(rootStyle.paddingTop) || 0;
@@ -1137,18 +1137,15 @@ function fitScaleForViewport(viewport) {
 function availablePdfWidth() {
   const embedded = document.documentElement.classList.contains('reader-embedded');
   const readingMode = document.body?.classList.contains('reader-reading-mode');
-  const viewportWidth = pdfViewport?.clientWidth;
+  const viewportWidth = pdfPanelWidth();
   if (embedded && readingMode && lastNonReadingViewportWidth > 0) return lastNonReadingViewportWidth;
-  if (Number.isFinite(viewportWidth) && viewportWidth > 0) {
-    if (embedded && !readingMode) lastNonReadingViewportWidth = viewportWidth;
-    return viewportWidth;
-  }
-  if (!embedded) return window.innerWidth;
-  if (readingMode && lastNonReadingViewportWidth > 0) return lastNonReadingViewportWidth;
-  const sideNoteWidth = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--reader-side-note-layer-width'));
-  const availableWidth = window.innerWidth - (Number.isFinite(sideNoteWidth) ? sideNoteWidth : 0);
-  if (!readingMode) lastNonReadingViewportWidth = availableWidth;
-  return availableWidth;
+  if (embedded && !readingMode) lastNonReadingViewportWidth = viewportWidth;
+  return viewportWidth;
+}
+
+function pdfPanelWidth() {
+  const noteGutter = Number.parseFloat(getComputedStyle(document.body).getPropertyValue('--pdf-note-gutter')) || 0;
+  return Math.max(1, window.innerWidth - noteGutter);
 }
 
 function setZoomMode(mode) {
@@ -1436,7 +1433,7 @@ function refreshZoomedPages(options = {}) {
           left: horizontalPan.left,
           previousContentWidth: previousHorizontalContentWidth,
           nextContentWidth: horizontalContentWidth(),
-          viewportWidth: pdfViewport?.clientWidth
+          viewportWidth: pdfPanelWidth()
         })
       }
     : horizontalPan;
@@ -1450,7 +1447,7 @@ function refreshZoomedPages(options = {}) {
 function captureHorizontalPan() {
   if (!pdfViewport) return null;
   const maxOffset = maxHorizontalPanOffset();
-  const left = horizontalPanLocked ? lockedHorizontalScrollLeft : pdfViewport.scrollLeft;
+  const left = horizontalPanLocked ? lockedHorizontalScrollLeft : window.scrollX;
   return {
     left,
     ratio: maxOffset > 0 ? left / maxOffset : 0,
@@ -1854,44 +1851,18 @@ function handlePdfWindowScroll() {
     drainTextLayerQueue();
   }, 140);
   schedulePageControlsSync();
+  handlePdfHorizontalScroll();
 }
 
-function handlePdfViewportScroll() {
-  if (!pdfViewport) return;
+function handlePdfHorizontalScroll() {
   if (horizontalPanLocked) {
-    if (Math.abs(pdfViewport.scrollLeft) > 0.5) pdfViewport.scrollLeft = 0;
+    if (Math.abs(window.scrollX) > 0.5) window.scrollTo(0, window.scrollY);
     return;
-  } else {
-    lockedHorizontalScrollLeft = pdfViewport.scrollLeft;
   }
+  if (Math.abs(lockedHorizontalScrollLeft - window.scrollX) <= 0.5) return;
+  lockedHorizontalScrollLeft = window.scrollX;
   scheduleSelectionOverlayUpdate();
-  schedulePageControlsSync();
   notifyPdfViewStateChange();
-}
-
-function handlePdfViewportWheel(event) {
-  if (!pdfViewport || horizontalPanLocked || viewerSuspended || event.defaultPrevented || event.ctrlKey) return;
-  const verticalDelta = pdfWheelVerticalDelta({
-    deltaX: event.deltaX,
-    deltaY: event.deltaY,
-    deltaMode: event.deltaMode,
-    linePixels: 16,
-    pagePixels: window.innerHeight,
-    left: pdfViewport.scrollLeft,
-    maxLeft: horizontalPanMaxOffset
-  });
-  if (Math.abs(verticalDelta) <= 0.001) return;
-  pendingPdfTiltVerticalDelta += verticalDelta;
-  if (pdfTiltScrollRaf) return;
-  pdfTiltScrollRaf = requestAnimationFrame(flushPdfTiltVerticalScroll);
-}
-
-function flushPdfTiltVerticalScroll() {
-  pdfTiltScrollRaf = 0;
-  const delta = pendingPdfTiltVerticalDelta;
-  pendingPdfTiltVerticalDelta = 0;
-  if (viewerSuspended || horizontalPanLocked || Math.abs(delta) <= 0.001) return;
-  window.scrollBy(0, delta);
 }
 
 function commitPageNumberInput() {
@@ -1980,19 +1951,17 @@ function handleReaderPdfHighlightOverviewRequest(event) {
 
 function toggleHorizontalPanLock() {
   if (!horizontalPanLocked) {
-    lockedHorizontalScrollLeft = clamp(pdfViewport?.scrollLeft || 0, 0, maxHorizontalPanOffset());
+    lockedHorizontalScrollLeft = clamp(window.scrollX, 0, maxHorizontalPanOffset());
     horizontalPanLocked = true;
     syncHorizontalPanLock();
-    requestAnimationFrame(() => {
-      if (horizontalPanLocked && pdfViewport) pdfViewport.scrollLeft = 0;
-    });
+    window.scrollTo(0, window.scrollY);
     notifyPdfViewStateChange();
     return;
   }
   const restoreLeft = lockedHorizontalScrollLeft;
   horizontalPanLocked = false;
   syncHorizontalPanLock();
-  requestAnimationFrame(() => setHorizontalScrollLeft(restoreLeft));
+  setHorizontalScrollLeft(restoreLeft);
   notifyPdfViewStateChange();
 }
 
@@ -2053,19 +2022,19 @@ function clamp(value, min, max) {
 
 function maxHorizontalPanOffset() {
   if (!pdfViewport) return 0;
-  return Math.max(0, horizontalContentWidth() - pdfViewport.clientWidth);
+  return Math.max(0, horizontalContentWidth() - pdfPanelWidth());
 }
 
 function horizontalContentWidth() {
   if (!pdfViewport) return 0;
-  return Math.max(pdfViewport.clientWidth, root?.scrollWidth || pdfViewport.scrollWidth);
+  return Math.max(pdfPanelWidth(), root?.scrollWidth || 0);
 }
 
 function setHorizontalScrollLeft(offset) {
   if (!pdfViewport) return;
   const nextOffset = clamp(Number(offset) || 0, 0, maxHorizontalPanOffset());
-  if (Math.round(nextOffset) === Math.round(pdfViewport.scrollLeft)) return;
-  pdfViewport.scrollLeft = nextOffset;
+  if (Math.round(nextOffset) === Math.round(window.scrollX)) return;
+  window.scrollTo(nextOffset, window.scrollY);
   lockedHorizontalScrollLeft = nextOffset;
   scheduleSelectionOverlayUpdate();
   syncPdfViewStateDatasets();
@@ -2081,7 +2050,6 @@ function setLockedHorizontalPanOffset(offset) {
 function syncPdfViewStateDatasets() {
   const pan = captureHorizontalPan();
   if (!pan) return;
-  horizontalPanMaxOffset = pan.maxOffset;
   const overflowState = pan.maxOffset > 0.5 ? 'scrollable' : 'none';
   if (document.documentElement.dataset.pdfHorizontalOverflow !== overflowState) {
     document.documentElement.dataset.pdfHorizontalOverflow = overflowState;
@@ -2139,15 +2107,13 @@ function suspendPdfViewer(reason = 'hidden') {
   textLayerQueue.length = 0;
   window.clearTimeout(pdfWindowScrollIdleTimer);
   pdfWindowScrolling = false;
-  for (const rafId of [selectionOverlayRaf, pageMetricsRaf, pageControlsRaf, zoomRefreshRaf, pdfTiltScrollRaf]) {
+  for (const rafId of [selectionOverlayRaf, pageMetricsRaf, pageControlsRaf, zoomRefreshRaf]) {
     if (rafId) cancelAnimationFrame(rafId);
   }
   selectionOverlayRaf = 0;
   pageMetricsRaf = 0;
   pageControlsRaf = 0;
   zoomRefreshRaf = 0;
-  pdfTiltScrollRaf = 0;
-  pendingPdfTiltVerticalDelta = 0;
   for (const [pageNumber, record] of orderedPageRecords()) {
     record.renderTask?.cancel?.();
     record.textLayer?.cancel?.();

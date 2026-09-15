@@ -1,3 +1,3 @@
-export const APP_VERSION = '20260909-180559';
-export const APP_VERSION_LABEL = 'Version 2026-09-09 18:05:59 CST';
-export const APP_VERSION_SHORT = '2026-09-09 18:05 CST';
+export const APP_VERSION = '20260915-185645';
+export const APP_VERSION_LABEL = 'Version 2026-09-15 18:56:45 CST';
+export const APP_VERSION_SHORT = '2026-09-15 18:56 CST';

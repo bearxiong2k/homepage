@@ -3336,6 +3336,12 @@ function handleSplitNotesMessage(envelope) {
     if (payload.annotationId) activateAnnotation(payload.annotationId, false);
     return;
   }
+  if (type === 'clear-active-annotation') {
+    if (state.focusModeAnnotationId) return;
+    clearFrameSelection(getFrameDoc());
+    clearActiveAnnotation();
+    return;
+  }
   if (type === 'jump-to-annotation') {
     if (payload.annotationId && Number.isInteger(Number(payload.targetIndex))) {
       jumpToAnnotationHighlight(payload.annotationId, Number(payload.targetIndex));
@@ -3547,7 +3553,7 @@ function applySplitNotesScroll(scrollY, sentAt = 0) {
     cancelSplitRemoteScrollFollower();
     if (Math.abs((view.scrollY || 0) - y) <= SPLIT_SCROLL_SETTLE_DISTANCE) return;
     markSplitRemoteScrollTarget(y);
-    view.scrollTo(0, y);
+    view.scrollTo(view.scrollX, y);
     return;
   }
   if (state.splitRemoteScrollView && state.splitRemoteScrollView !== view) {
@@ -3605,7 +3611,7 @@ function stepSplitRemoteScrollFollower(view = state.splitRemoteScrollView, times
   const next = nextSplitScrollPosition(current, target, elapsedMs);
   if (Math.abs(next - current) > 0.1) {
     markSplitRemoteScrollTarget(next);
-    view.scrollTo(0, next);
+    view.scrollTo(view.scrollX, next);
   }
   if (Math.abs(target - next) <= SPLIT_SCROLL_SETTLE_DISTANCE) {
     if (frameNow - state.splitRemoteScrollLastTargetAt >= SPLIT_SCROLL_STREAM_IDLE_MS) {
@@ -3754,7 +3760,6 @@ async function saveSplitNoteText(payload = {}) {
   const runtimeUpdated = annotationWithRuntimeInk(updated);
   recordAnnotationHistory('note edit', before, runtimeUpdated, annotationId);
   state.annotations = state.annotations.map((item) => item.id === annotationId ? runtimeUpdated : item);
-  state.activeAnnotationId = annotationId;
   renderAnnotations();
   renderNoteList();
   scheduleSplitNotesStateBroadcast();
@@ -5492,7 +5497,7 @@ function jumpToQuickMark(markId) {
     return;
   }
   state.pendingQuickMarkJumpId = null;
-  doc.defaultView.scrollTo(0, Math.max(0, position.top - doc.defaultView.innerHeight * 0.34));
+  doc.defaultView.scrollTo(doc.defaultView.scrollX, Math.max(0, position.top - doc.defaultView.innerHeight * 0.34));
   syncQuickMarkStack(doc);
 }
 
@@ -5523,7 +5528,7 @@ function jumpToSourceBookmark(bookmarkId) {
     return;
   }
   state.pendingSourceBookmarkJumpId = null;
-  doc.defaultView.scrollTo(0, Math.max(0, position.top - doc.defaultView.innerHeight * 0.34));
+  doc.defaultView.scrollTo(doc.defaultView.scrollX, Math.max(0, position.top - doc.defaultView.innerHeight * 0.34));
   setStatus(`Moved to bookmark “${bookmark.label}”.`);
 }
 
@@ -6863,7 +6868,8 @@ function injectReaderStyles(doc) {
   style.id = 'html-annotation-reader-style';
   style.textContent = `
     html, body { overscroll-behavior: none; overflow-x: clip; }
-    html.pdf-viewer-document.reader-embedded, html.pdf-viewer-document.reader-embedded body { overflow-x: clip !important; }
+    html.pdf-viewer-document.reader-embedded[data-pdf-horizontal-pan="unlocked"] { overflow-x: auto; }
+    html.pdf-viewer-document.reader-embedded body { overflow: visible; }
     .reader-highlight { border-radius: .12em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
     .reader-highlight-yellow { background: rgba(255, 224, 88, .56); }
     .reader-highlight-blue { background: rgba(255, 224, 88, .56); }
@@ -7581,7 +7587,7 @@ function getSideNoteLayer(doc) {
   if (!layer) {
     layer = doc.createElement('div');
     layer.className = 'reader-side-note-layer';
-    doc.body.append(layer);
+    (doc.getElementById('pdfSideNoteViewport') || doc.body).append(layer);
   }
   positionSideNoteLayer(doc, layer);
   return layer;
@@ -8531,7 +8537,7 @@ async function restoreReaderScrollPosition(doc, position = state.pendingReaderPo
   }
   if (!Number.isFinite(scrollY)) scrollY = Number(position.scrollY);
   if (Number.isFinite(scrollY) && scrollY > 0) {
-    doc.defaultView.scrollTo(0, Math.max(0, scrollY));
+    doc.defaultView.scrollTo(doc.defaultView.scrollX, Math.max(0, scrollY));
   }
   window.setTimeout(() => {
     state.restoringScroll = false;
@@ -10946,7 +10952,7 @@ function jumpToAnnotation(annotationId, options) {
       : annotationTop(doc, annotation);
   if (Number.isFinite(targetTop)) {
     const viewportOffset = options.alignNoteTop ? 0 : doc.defaultView.innerHeight * NOTE_JUMP_VIEWPORT_OFFSET_RATIO;
-    doc.defaultView.scrollTo(0, Math.max(0, targetTop - viewportOffset));
+    doc.defaultView.scrollTo(doc.defaultView.scrollX, Math.max(0, targetTop - viewportOffset));
   }
   syncJumpToNoteButton(doc);
 }
@@ -10988,7 +10994,7 @@ function scrollToRenderedAnnotationHighlight(doc, annotationId, targetIndex) {
   const bottom = Math.max(...rects.map((rect) => rect.bottom));
   if (!Number.isFinite(top) || !Number.isFinite(bottom)) return false;
   const destination = (doc.defaultView.scrollY || 0) + (top + bottom) / 2 - doc.defaultView.innerHeight / 2;
-  doc.defaultView.scrollTo(0, Math.max(0, destination));
+  doc.defaultView.scrollTo(doc.defaultView.scrollX, Math.max(0, destination));
   requestAnimationFrame(() => syncPinnedHighlightNavigator(doc));
   return true;
 }
@@ -11171,7 +11177,7 @@ function completePendingPdfAnnotationJump(doc, pending, geometry) {
   const viewportOffset = pending.alignNoteTop
     ? 0
     : doc.defaultView.innerHeight * NOTE_JUMP_VIEWPORT_OFFSET_RATIO;
-  doc.defaultView.scrollTo(0, Math.max(0, geometry.noteTop - viewportOffset));
+  doc.defaultView.scrollTo(doc.defaultView.scrollX, Math.max(0, geometry.noteTop - viewportOffset));
   syncJumpToNoteButton(doc);
   scheduleSplitNotesStateBroadcast(doc);
   setStatus('Moved to selected note.');

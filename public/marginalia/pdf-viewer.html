@@ -12,18 +12,33 @@
       font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --reader-side-note-layer-width: clamp(240px, 28vw, min(520px, 46vw));
       --reader-app-zoom: 1;
+      --pdf-note-gutter: 0px;
+      overflow-x: clip;
+    }
+
+    :root[data-pdf-horizontal-pan="unlocked"] {
+      overflow-x: auto;
+    }
+
+    :root.reader-embedded {
+      --pdf-note-gutter: var(--reader-side-note-layer-width);
     }
 
     body {
       margin: 0;
       padding: 0 0 80px;
-      min-width: 0;
+      width: max-content;
+      min-width: 100%;
       background: #f4f1eb;
-      overflow-x: clip;
+      overflow: visible;
     }
 
     :root.reader-embedded body {
       padding-right: 0;
+    }
+
+    body.reader-reading-mode {
+      --pdf-note-gutter: 0px;
     }
 
     .pdf-toolbar {
@@ -218,24 +233,25 @@
     }
 
     #pdfViewport {
+      width: max-content;
+      min-width: calc(100vw - var(--pdf-note-gutter));
+      padding-right: var(--pdf-note-gutter);
+      overflow: visible;
+    }
+
+    /* Stick only horizontally; note positions still use the document's vertical coordinates. */
+    #pdfSideNoteViewport {
+      position: sticky;
+      left: 0;
       width: 100vw;
-      overflow-x: clip;
-      overflow-y: visible;
-      overscroll-behavior-x: contain;
-      overscroll-behavior-y: auto;
+      height: 0;
+      z-index: 18;
     }
 
-    /* An empty horizontal scroller traps trackpad tilt before the page can scroll vertically. */
-    :root[data-pdf-horizontal-pan="unlocked"][data-pdf-horizontal-overflow="scrollable"] #pdfViewport {
-      overflow-x: auto;
-    }
-
-    :root.reader-embedded #pdfViewport {
-      width: calc(100vw - var(--reader-side-note-layer-width));
-    }
-
-    :root.reader-embedded body.reader-reading-mode #pdfViewport {
-      width: 100vw;
+    #pdfSideNoteViewport .reader-side-note-layer {
+      box-sizing: border-box;
+      left: calc(100vw - var(--reader-side-note-layer-width)) !important;
+      background: #f8f6f0;
     }
 
     #pdfRoot {
@@ -243,7 +259,7 @@
       justify-content: start;
       gap: 18px;
       width: max-content;
-      min-width: 100%;
+      min-width: calc(100vw - var(--pdf-note-gutter));
       padding-top: 52px;
     }
 
@@ -441,6 +457,7 @@
     </div>
   </div>
   <div id="pageIndicator" class="pdf-page-indicator" aria-hidden="true">Page 1 / -</div>
+  <div id="pdfSideNoteViewport"></div>
   <div id="pdfViewport">
     <main id="pdfRoot" aria-label="PDF pages"></main>
   </div>
