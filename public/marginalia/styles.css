@@ -1649,83 +1649,6 @@ body.has-pinned-note .notes-tab-arrow {
   line-height: 1.1;
 }
 
-.library-chooser-panel {
-  position: absolute;
-  inset: 0;
-  z-index: 8;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(248, 246, 240, 0.94);
-}
-
-.library-chooser-panel[hidden] {
-  display: none !important;
-}
-
-.library-chooser {
-  width: min(680px, 100%);
-  max-height: min(680px, calc(100vh - 48px));
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
-  overflow: hidden;
-}
-
-.library-chooser-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 20px 20px 14px;
-  border-bottom: 1px solid var(--border);
-}
-
-.library-chooser-head h1 {
-  margin: 0;
-  font-size: 1.35rem;
-  line-height: 1.16;
-}
-
-.library-chooser-list {
-  display: grid;
-  gap: 8px;
-  padding: 14px;
-  overflow: auto;
-}
-
-.library-source-button {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 12px;
-  text-align: left;
-  border-radius: 8px;
-}
-
-.library-source-button.is-active {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.library-source-title {
-  min-width: 0;
-  font-weight: 650;
-  line-height: 1.25;
-  overflow-wrap: anywhere;
-}
-
-.library-source-meta {
-  color: var(--muted);
-  font-size: 0.78rem;
-  line-height: 1.2;
-}
-
 .brand {
   margin: 0 0 8px;
   font-size: 1.08rem;
@@ -1739,40 +1662,6 @@ body.has-pinned-note .notes-tab-arrow {
 }
 
 .muted { color: var(--muted); }
-
-.doc-list {
-  display: grid;
-  gap: 8px;
-  margin: 16px 0 22px;
-}
-
-.doc-card {
-  display: block;
-  width: 100%;
-  text-align: left;
-  border-radius: 10px;
-  padding: 12px;
-  background: var(--panel);
-}
-
-.doc-card.is-active {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.doc-title {
-  display: block;
-  font-weight: 650;
-  line-height: 1.25;
-}
-
-.doc-id {
-  display: block;
-  margin-top: 4px;
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  color: var(--muted);
-}
 
 .panel-section {
   border-top: 1px solid var(--border);
@@ -1817,10 +1706,6 @@ textarea {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.is-hidden {
-  display: none !important;
 }
 
 .sr-only {

@@ -303,10 +303,11 @@ function renderSideNotes() {
   noteAnnotations.forEach((annotation, index) => {
     const metric = state.metricsById.get(annotation.id);
     const existing = existingById.get(annotation.id);
-    const editing = existing?.classList.contains('is-editing')
-      && splitNoteEditingActive(annotation.id);
-    const renderKey = splitSideNoteRenderKey(annotation, metric);
-    const needsRender = !existing || (!editing && existing.dataset.renderKey !== renderKey);
+    const wasEditing = existing?.classList.contains('is-editing');
+    const editing = wasEditing && splitNoteEditingActive(annotation.id);
+    // An editor replaces the rendered DOM even when Escape or a save leaves the source unchanged.
+    const renderKey = editing ? existing.dataset.renderKey : splitSideNoteRenderKey(annotation, metric);
+    const needsRender = !existing || (!editing && (wasEditing || existing.dataset.renderKey !== renderKey));
     const note = existing || createSplitSideNote(annotation, metric, renderKey);
     if (existing && needsRender) {
       note.innerHTML = sideNoteHtml(annotation, metric);
@@ -1525,7 +1526,6 @@ function finishSplitTextEdit(annotationId, blockId, options = null) {
   const block = blocks.find((item) => item.id === blockId);
   if (block?.type === 'text') block.markdown = markdown;
   if (annotation?.note && block?.type === 'text') annotation.note.blocks = blocks;
-  if (!splitNoteEditingActive(annotationId)) note?.classList.remove('is-editing');
   if (editOptions.save !== false) {
     if (markdownRenderAnchor) {
       state.pendingMarkdownRenderAnchors.set(
@@ -1550,7 +1550,6 @@ function finishSplitTitleEdit(annotationId, options = {}) {
   state.textEditSessions.delete(key);
   const annotation = state.annotations.find((item) => item.id === annotationId);
   if (annotation?.note) annotation.note.title = value;
-  if (!splitNoteEditingActive(annotationId)) note?.classList.remove('is-editing');
   if (options.save !== false) {
     state.channel?.post('save-note-text', { annotationId, title: value });
     setStatus('Saving note...');

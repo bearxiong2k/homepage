@@ -86,12 +86,11 @@ export async function readAnnotatorLibraryArchive(input, options = {}) {
     seenEntryPaths.add(pathKey);
     return { ...entry, filename };
   });
-  const folders = foldersWithEntryPaths(
+  const { folders, folderIdByPath } = inferLibraryFolders(
     normalizeLibraryFolders(manifest.folders || []),
-    preliminaryEntries
+    preliminaryEntries.map((entry) => entryFolderPath(entry.filename))
   );
   const folderIds = new Set(folders.map((folder) => folder.id));
-  const folderIdByPath = invertMap(libraryFolderPathMap(folders));
   const manifestEntries = preliminaryEntries.map((entry, index) => {
     const filename = entry.filename;
     const inferredFolderId = folderIdByPath.get(entryFolderPath(filename)) || null;
@@ -260,33 +259,36 @@ function normalizeLibraryFolders(rawFolders = []) {
   });
 }
 
-function foldersWithEntryPaths(baseFolders = [], entries = []) {
+// Match incoming paths before sanitizing names for the next export. A moved
+// bundle can live under a directory whose original spelling differs on disk.
+export function inferLibraryFolders(baseFolders, folderPaths, declaredPaths = libraryFolderPathMap(baseFolders)) {
   const folders = [...baseFolders];
   const usedIds = new Set(folders.map((folder) => folder.id));
-  const folderByPath = invertMap(libraryFolderPathMap(folders));
-  for (const entry of entries) {
-    const parts = entryFolderPath(entry?.filename || '').split('/').filter(Boolean);
+  const folderIdByPath = invertMap(declaredPaths);
+  const childCounts = new Map();
+  for (const { parentId } of folders) {
+    const parent = parentId || null;
+    childCounts.set(parent, (childCounts.get(parent) || 0) + 1);
+  }
+  for (const folderPath of folderPaths) {
     let parentId = null;
     let path = '';
-    for (const part of parts) {
+    for (const part of folderPath.split('/').filter(Boolean)) {
       path = path ? `${path}/${part}` : part;
-      if (!folderByPath.has(path)) {
+      if (!folderIdByPath.has(path)) {
         const id = uniqueSafeName(`folder-${path}`, usedIds, 'folder');
-        folderByPath.set(path, id);
-        folders.push({
-          id,
-          title: part,
-          parentId,
-          order: folders.filter((folder) => (folder.parentId || '') === (parentId || '')).length
-        });
+        const order = childCounts.get(parentId) || 0;
+        folders.push({ id, title: part, parentId, order });
+        folderIdByPath.set(path, id);
+        childCounts.set(parentId, order + 1);
       }
-      parentId = folderByPath.get(path);
+      parentId = folderIdByPath.get(path);
     }
   }
-  return folders;
+  return { folders, folderIdByPath };
 }
 
-function libraryFolderPathMap(folders = []) {
+export function libraryFolderPathMap(folders = [], { safeSegment = safeName, reservedSuffix = '' } = {}) {
   const childrenByParent = new Map();
   for (const folder of folders) {
     const key = folder.parentId || '';
@@ -298,9 +300,16 @@ function libraryFolderPathMap(folders = []) {
   }
   const paths = new Map();
   const assignChildren = (parentId, parentPath) => {
+    const children = childrenByParent.get(parentId || '') || [];
     const usedSegments = new Set();
-    for (const folder of childrenByParent.get(parentId || '') || []) {
-      const segment = uniquePathSegment(folder.title || folder.id, usedSegments);
+    // Reserve every sibling's ordinary name before remapping any reserved segment.
+    const segments = children.map((folder) => uniqueName(safeSegment(folder.title || folder.id), usedSegments));
+    for (const [index, folder] of children.entries()) {
+      let segment = segments[index];
+      if (segment === '.' || segment === '..') segment = uniqueName('folder', usedSegments);
+      else if (reservedSuffix && segment.endsWith(reservedSuffix)) {
+        segment = uniqueName(`${segment}-folder`, usedSegments);
+      }
       const path = parentPath ? `${parentPath}/${segment}` : segment;
       paths.set(folder.id, path);
       assignChildren(folder.id, path);
@@ -368,19 +377,10 @@ function safeName(value) {
 }
 
 function uniqueSafeName(value, used, fallback) {
-  const base = safeName(value || fallback);
-  let candidate = base;
-  let suffix = 2;
-  while (used.has(candidate)) {
-    candidate = `${base}-${suffix}`;
-    suffix += 1;
-  }
-  used.add(candidate);
-  return candidate;
+  return uniqueName(safeName(value || fallback), used);
 }
 
-function uniquePathSegment(value, used) {
-  const base = safeName(value || 'folder');
+function uniqueName(base, used) {
   let candidate = base;
   let suffix = 2;
   while (used.has(candidate)) {

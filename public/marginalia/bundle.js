@@ -7,7 +7,6 @@ const NOTE_SCHEMA_VERSION = 2;
 const NOTE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 const NOTE_IMAGE_MAX_PIXELS = 40 * 1000 * 1000;
 const TEXT_ENCODER = new TextEncoder();
-const TEXT_DECODER = new TextDecoder();
 const STRICT_TEXT_DECODER = new TextDecoder('utf-8', { fatal: true });
 const CRC_TABLE = makeCrcTable();
 const ZIP_UTF8_FLAG = 0x0800;
@@ -282,11 +281,10 @@ export function createStoredZip(files) {
   const localParts = [];
   const centralParts = [];
   let offset = 0;
-  for (const file of normalizedFiles) {
-    const pathBytes = TEXT_ENCODER.encode(file.path);
-    const data = file.data instanceof Uint8Array ? file.data : TEXT_ENCODER.encode(String(file.data || ''));
+  let centralSize = 0;
+  for (const { pathBytes, data, lastModified } of normalizedFiles) {
     const crc = crc32(data);
-    const { date, time } = dosDateTime(file.lastModified || new Date());
+    const { date, time } = dosDateTime(lastModified || new Date());
     const localHeader = concatBytes(
       u32(0x04034b50),
       u16(20),
@@ -324,20 +322,19 @@ export function createStoredZip(files) {
     );
     centralParts.push(centralHeader);
     offset += localHeader.length + data.length;
+    centralSize += centralHeader.length;
   }
-  const centralDirectory = concatBytes(...centralParts);
-  const localData = concatBytes(...localParts);
   const endRecord = concatBytes(
     u32(0x06054b50),
     u16(0),
     u16(0),
     u16(normalizedFiles.length),
     u16(normalizedFiles.length),
-    u32(centralDirectory.length),
-    u32(localData.length),
+    u32(centralSize),
+    u32(offset),
     u16(0)
   );
-  return concatBytes(localData, centralDirectory, endRecord);
+  return concatBytes(...localParts, ...centralParts, endRecord);
 }
 
 export function readStoredZip(bytes) {
@@ -445,10 +442,6 @@ function readJsonFile(files, path) {
   return parseJsonBytes(readFile(files, path).data, path);
 }
 
-function readTextFile(files, path) {
-  return TEXT_DECODER.decode(readFile(files, path).data);
-}
-
 function readFile(files, path) {
   const file = files.find((entry) => entry.path === path);
   if (!file) throw new Error(`Bundle is missing ${path}.`);
@@ -501,11 +494,7 @@ function normalizeZipFilesForWrite(files) {
       : TEXT_ENCODER.encode(String(file?.data || ''));
     totalBytes += data.length;
     if (totalBytes > MAX_ZIP_TOTAL_BYTES) throw new Error('ZIP uncompressed data exceeds the supported size limit.');
-    normalized.push({
-      ...file,
-      path,
-      data
-    });
+    normalized.push({ pathBytes, data, lastModified: file.lastModified });
   }
   return normalized;
 }

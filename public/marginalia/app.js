@@ -882,21 +882,25 @@ function libraryItemPopoverMarkup({ kind, id, title, moveOptions, doc = null, so
 }
 
 function libraryItemOrderState(kind, id) {
-  const parentKey = kind === 'folder' ? 'parentId' : 'folderId';
   const items = kind === 'folder'
     ? libraryRenderModel?.folders || []
     : (libraryRenderModel?.displayRows || []).map((row) => row.entry).filter(Boolean);
-  const current = items.find((item) => item.id === id);
-  if (!current) return { canMoveUp: false, canMoveDown: false };
-  const parentId = current[parentKey] || null;
-  const siblings = items
-    .filter((item) => (item[parentKey] || null) === parentId)
-    .sort((a, b) => Number(a.order || 0) - Number(b.order || 0) || String(a.id).localeCompare(String(b.id)));
+  const siblings = libraryItemSiblings(items, kind, id);
   const index = siblings.findIndex((item) => item.id === id);
+  // Match the tree's stable sort for ties without sorting again to open a popover.
+  const relativeOrder = (item, i) => compareLibraryItems(item, siblings[index]) || i - index;
   return {
-    canMoveUp: index > 0,
-    canMoveDown: index >= 0 && index < siblings.length - 1
+    canMoveUp: siblings.some((item, i) => relativeOrder(item, i) < 0),
+    canMoveDown: siblings.some((item, i) => relativeOrder(item, i) > 0)
   };
+}
+
+function libraryItemSiblings(items, kind, id) {
+  const parentKey = kind === 'folder' ? 'parentId' : 'folderId';
+  const current = items.find((item) => item.id === id);
+  if (!current) return [];
+  const parentId = current[parentKey] || null;
+  return items.filter((item) => (item[parentKey] || null) === parentId);
 }
 
 function libraryItemPopoverId(kind, id) {
@@ -955,7 +959,7 @@ function libraryFoldersByParent(folders) {
     childrenByParent.get(key).push(folder);
   }
   for (const children of childrenByParent.values()) {
-    children.sort(compareLibraryFolders);
+    children.sort(compareLibraryItems);
   }
   return childrenByParent;
 }
@@ -981,14 +985,14 @@ function libraryFolderPathMap(folders) {
   return paths;
 }
 
-function compareLibraryFolders(a, b) {
+function compareLibraryItems(a, b) {
   return Number(a.order || 0) - Number(b.order || 0)
     || String(a.title || a.id || '').localeCompare(String(b.title || b.id || ''));
 }
 
 function compareRowsByTreeOrder(a, b) {
-  return Number(a.entry?.order || 0) - Number(b.entry?.order || 0)
-    || String(a.entry?.title || a.doc?.title || '').localeCompare(String(b.entry?.title || b.doc?.title || ''));
+  if (a.entry && b.entry) return compareLibraryItems(a.entry, b.entry);
+  return String(a.doc?.title || '').localeCompare(String(b.doc?.title || ''));
 }
 
 function compareRowsByRecentOpen(a, b) {
@@ -1332,15 +1336,10 @@ async function moveLibraryItemByDirection(button) {
   const context = await storage.getCurrentLibraryContext?.();
   if (!context) throw new Error('No current library is open.');
   const collectionKey = kind === 'folder' ? 'folders' : 'entries';
-  const parentKey = kind === 'folder' ? 'parentId' : 'folderId';
-  const items = (context[collectionKey] || []).map((item) => ({ ...item }));
-  const current = items.find((item) => item.id === id);
-  if (!current) throw new Error(`${capitalize(kind)} not found.`);
-  const parentId = current[parentKey] || null;
-  const siblings = items
-    .filter((item) => (item[parentKey] || null) === parentId)
-    .sort((a, b) => Number(a.order || 0) - Number(b.order || 0) || String(a.id).localeCompare(String(b.id)));
+  const items = context[collectionKey] || [];
+  const siblings = libraryItemSiblings(items, kind, id).sort(compareLibraryItems);
   const index = siblings.findIndex((item) => item.id === id);
+  if (index < 0) throw new Error(`${capitalize(kind)} not found.`);
   const swapIndex = direction === 'up' ? index - 1 : index + 1;
   if (swapIndex < 0 || swapIndex >= siblings.length) {
     appendLibraryLog(`${capitalize(kind)} is already ${direction === 'up' ? 'first' : 'last'} in this location.`);

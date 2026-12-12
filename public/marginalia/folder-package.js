@@ -6,6 +6,8 @@ import {
 } from './bundle.js';
 import {
   createAnnotatorLibraryArchive,
+  inferLibraryFolders,
+  libraryFolderPathMap as buildLibraryFolderPaths,
   readAnnotatorLibraryArchive
 } from './library-package.js';
 
@@ -103,11 +105,12 @@ export async function bundleFolderFilesFromArchiveBytes(bytes) {
 export async function libraryFolderFilesFromArchiveBytes(bytes) {
   const library = await readAnnotatorLibraryArchive(bytes);
   const folders = Array.isArray(library.manifest.folders) ? library.manifest.folders : [];
+  const folderPathById = libraryFolderPathMap(folders);
   const entries = [];
   const files = [];
   for (const [index, entry] of library.entries.entries()) {
     const id = safeName(entry.id || `bundle-${index + 1}`);
-    const filename = libraryFolderEntryPath(entry, id);
+    const filename = libraryFolderEntryPath(entry, id, folderPathById);
     const manifestEntry = {
       id,
       title: entry.title || id,
@@ -182,12 +185,13 @@ function parseLibraryFolderFiles(files) {
   }
   validatePackageLock(cleanFiles, 'library', manifest);
   const groups = groupBundleDirectories(packageFiles);
-  const folders = foldersWithBundleDirectories(
-    normalizeLibraryFolders(manifest.folders || []),
-    [...groups.keys()]
+  const declaredFolders = normalizeLibraryFolders(manifest.folders || []);
+  const { folders, folderIdByPath } = inferLibraryFolders(
+    declaredFolders,
+    [...groups.keys()].sort().map(folderPathFromBundleDirectory),
+    libraryFolderPathMap(declaredFolders)
   );
   const folderIds = new Set(folders.map((folder) => folder.id));
-  const folderIdByPath = invertMap(libraryFolderPathMap(folders));
   const manifestEntries = Array.isArray(manifest.entries) ? manifest.entries : [];
   const orderedDirectories = [];
   const seenDirectories = new Set();
@@ -518,10 +522,14 @@ function bundleFolderPathWithSuffix(path, suffix) {
   return path.replace(new RegExp(`${escapeRegExp(BUNDLE_FOLDER_SUFFIX)}$`), `--${safeName(suffix)}${BUNDLE_FOLDER_SUFFIX}`);
 }
 
-function libraryFolderEntryPath(entry, fallbackId) {
+function libraryFolderEntryPath(entry, fallbackId, folderPathById) {
   const filename = normalizeLibraryBundleDirectory(entry?.filename || '');
-  if (filename) return filename;
-  return `bundles/${safeBundleFolderName(entry?.title || fallbackId || 'bundle')}`;
+  if (!filename) return `bundles/${safeBundleFolderName(entry?.title || fallbackId || 'bundle')}`;
+  // Use the same projected parent for direct children and nested packages.
+  if (!entry.folderId) return filename;
+  const folderPath = folderPathById.get(entry.folderId);
+  if (!folderPath) throw new Error(`Library entry ${entry.id} is missing its folder.`);
+  return `bundles/${folderPath}/${filename.split('/').pop()}`;
 }
 
 function normalizeLibraryBundleDirectory(value) {
@@ -555,55 +563,8 @@ function normalizeLibraryFolders(rawFolders = []) {
   });
 }
 
-function foldersWithBundleDirectories(baseFolders, directories) {
-  const folders = [...baseFolders];
-  const usedIds = new Set(folders.map((folder) => folder.id));
-  const folderByPath = invertMap(libraryFolderPathMap(folders));
-  for (const directory of directories.sort()) {
-    const parts = folderPathFromBundleDirectory(directory).split('/').filter(Boolean);
-    let parentId = null;
-    let path = '';
-    for (const part of parts) {
-      path = path ? `${path}/${part}` : part;
-      if (!folderByPath.has(path)) {
-        const id = uniqueSafeName(`folder-${path}`, usedIds, 'folder');
-        folderByPath.set(path, id);
-        folders.push({
-          id,
-          title: part,
-          parentId,
-          order: folders.filter((folder) => (folder.parentId || '') === (parentId || '')).length
-        });
-      }
-      parentId = folderByPath.get(path);
-    }
-  }
-  return folders;
-}
-
 function libraryFolderPathMap(folders = []) {
-  const childrenByParent = new Map();
-  for (const folder of folders) {
-    const key = folder.parentId || '';
-    if (!childrenByParent.has(key)) childrenByParent.set(key, []);
-    childrenByParent.get(key).push(folder);
-  }
-  for (const children of childrenByParent.values()) {
-    children.sort((a, b) => Number(a.order || 0) - Number(b.order || 0)
-      || String(a.title || a.id || '').localeCompare(String(b.title || b.id || '')));
-  }
-  const paths = new Map();
-  const assignChildren = (parentId, parentPath) => {
-    const usedSegments = new Set();
-    for (const folder of childrenByParent.get(parentId || '') || []) {
-      const segment = uniquePathSegment(folder.title || folder.id, usedSegments);
-      const path = parentPath ? `${parentPath}/${segment}` : segment;
-      paths.set(folder.id, path);
-      assignChildren(folder.id, path);
-    }
-  };
-  assignChildren(null, '');
-  return paths;
+  return buildLibraryFolderPaths(folders, { safeSegment: safeName, reservedSuffix: BUNDLE_FOLDER_SUFFIX });
 }
 
 function folderPathFromBundleDirectory(directory) {
@@ -630,22 +591,6 @@ function uniqueSafeName(value, used, fallback) {
   }
   used.add(candidate);
   return candidate;
-}
-
-function uniquePathSegment(value, used) {
-  const base = safeName(value || 'folder');
-  let candidate = base;
-  let suffix = 2;
-  while (used.has(candidate)) {
-    candidate = `${base}-${suffix}`;
-    suffix += 1;
-  }
-  used.add(candidate);
-  return candidate;
-}
-
-function invertMap(map) {
-  return new Map([...map.entries()].map(([key, value]) => [value, key]));
 }
 
 function escapeRegExp(value) {

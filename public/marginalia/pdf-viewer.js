@@ -2230,7 +2230,3 @@ function notifyPageChanged(pageNumber, phase = 'shell', detail = {}) {
     }
   }));
 }
-
-function nextFrame() {
-  return new Promise((resolve) => requestAnimationFrame(resolve));
-}

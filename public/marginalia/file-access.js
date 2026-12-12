@@ -190,7 +190,7 @@ export async function writeFilesToDirectoryHandle(directoryHandle, files, option
   try {
     await commitStagedPackage(directoryHandle, transaction, changedFiles);
   } catch (error) {
-    throw new Error('Package folder save was interrupted; the complete staged package will be recovered on the next open or save.', { cause: error });
+    throw new Error('Package folder save was interrupted. Reopen the folder to read the pending changes or save again to finish recovery.', { cause: error });
   }
   fileAccessPerformance.measure('save-folder', startedAt, {
     files: incomingFiles.length,

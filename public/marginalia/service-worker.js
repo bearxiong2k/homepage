@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'marginalia-static-';
-const APP_VERSION = '20260915-185645';
+const APP_VERSION = '20261212-202121';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 const PDFJS_CMAP_ASSETS = [
   '78-EUC-H.bcmap',
@@ -231,6 +231,8 @@ const CORE_ASSETS = [
   './app-version.js',
   './runtime.js',
   './storage-adapter.js',
+  './pdf-zoom-lock.js',
+  './split-page-zoom.js',
   './bundle.js',
   './file-access.js',
   './folder-package.js',
@@ -253,7 +255,6 @@ const DEFERRED_ASSETS = [
   './reader-session-channel.js',
   './split-scroll-sync.js',
   './navigator-scroll-sync.js',
-  './split-page-zoom.js',
   './side-note-layout.js',
   './side-note-relocation.js',
   './note-markdown.js',
@@ -264,7 +265,6 @@ const DEFERRED_ASSETS = [
   './scroll-position.js',
   './pdf-find-index.js',
   './pdf-page-window.js',
-  './pdf-zoom-lock.js',
   './ink-eraser.js',
   './ink-canvas-presentation.js',
   './target-resolution.js',

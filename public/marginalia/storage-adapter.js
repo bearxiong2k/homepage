@@ -15,6 +15,7 @@ import {
 import { encodeInkForStorage } from './ink-codec.js';
 import { marginaliaPerformanceTrace } from './performance-trace.js';
 import { normalizePdfViewState } from './pdf-zoom-lock.js';
+import { normalizeSplitPageZoom, SPLIT_PAGE_ZOOM_DEFAULT } from './split-page-zoom.js';
 import { normalizeSourceBookmarkRecord } from './source-bookmarks.js';
 
 const DB_NAME = 'annotator-reader';
@@ -516,8 +517,7 @@ export class IndexedDbStorageAdapter {
     });
     for (const urls of this.blobUrls.values()) revokeBlobUrls(urls);
     this.blobUrls.clear();
-    clearBrowserStateKeys(localStorage, ['reader-quick-marks:', 'reader-source-bookmarks:', 'reader-layout:']);
-    clearBrowserStateKeys(sessionStorage, ['reader-scroll:']);
+    clearReaderBrowserState(localStorage, sessionStorage);
     return true;
   }
 
@@ -1075,12 +1075,7 @@ export class IndexedDbStorageAdapter {
       if (lastOpen?.docId === docId) stores.appMeta.delete(APP_META_LAST_OPEN_DOCUMENT);
       stores.appMeta.delete(readerPositionKey(docId));
     });
-    clearBrowserStateKeys(localStorage, [
-      `reader-quick-marks:${docId}`,
-      `reader-source-bookmarks:${docId}`,
-      `reader-layout:${docId}`
-    ]);
-    clearBrowserStateKeys(sessionStorage, [`reader-scroll:${docId}`]);
+    clearReaderBrowserState(localStorage, sessionStorage, docId);
     revokeBlobUrls(this.blobUrls.get(docId));
     this.blobUrls.delete(docId);
     this.revokeNoteImageUrl(docId);
@@ -1512,7 +1507,7 @@ function sourceBookmarksKey(docId) {
   return `${APP_META_SOURCE_BOOKMARKS_PREFIX}${docId}`;
 }
 
-function normalizeReaderPosition(position) {
+export function normalizeReaderPosition(position) {
   if (!position || typeof position !== 'object') return null;
   const docId = position.docId ? String(position.docId) : '';
   const sourceType = position.sourceType === 'pdf' ? 'pdf' : 'html';
@@ -1534,6 +1529,11 @@ function normalizeReaderPosition(position) {
     const viewState = normalizePdfViewState(position.viewState);
     if (viewState) normalized.viewState = viewState;
   } else {
+    const zoom = Number(position.sourceZoom);
+    if (Number.isFinite(zoom) && zoom > 0) {
+      const sourceZoom = normalizeSplitPageZoom(zoom);
+      if (sourceZoom !== SPLIT_PAGE_ZOOM_DEFAULT) normalized.sourceZoom = sourceZoom;
+    }
     if (position.anchorId) normalized.anchorId = String(position.anchorId);
     if (position.id) normalized.id = String(position.id);
     const offset = Number(position.offset);
@@ -1548,7 +1548,7 @@ function normalizeReaderPosition(position) {
       ? normalized
       : null;
   }
-  return normalized.scrollY > 0 || normalized.anchorId || normalized.id ? normalized : null;
+  return normalized.scrollY > 0 || normalized.anchorId || normalized.id || normalized.sourceZoom ? normalized : null;
 }
 
 async function pdfMetadataFromBytes(bytes) {
@@ -3173,8 +3173,17 @@ function writeTransaction(db, storeNames, callback) {
   });
 }
 
-function clearBrowserStateKeys(store, prefixes) {
+export function clearReaderBrowserState(localStore, sessionStore, docId = null) {
+  clearBrowserStateKeys(localStore, ['reader-quick-marks:', 'reader-source-bookmarks:', 'reader-layout:'], docId);
+  clearBrowserStateKeys(sessionStore, ['reader-scroll:'], docId);
+}
+
+function clearBrowserStateKeys(store, prefixes, docId) {
   if (!store) return;
+  if (docId !== null) {
+    for (const prefix of prefixes) store.removeItem(prefix + docId);
+    return;
+  }
   const keys = [];
   for (let index = 0; index < store.length; index += 1) {
     const key = store.key(index);

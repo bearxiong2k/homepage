@@ -135,7 +135,6 @@ const state = {
   noteNavigatorExpandAll: false,
   expandedNavigatorNoteIds: new Set(),
   collapsedSideNoteIds: new Set(),
-  libraryChooser: null,
   pdfHighlightSession: null,
   pdfFrameRefreshRaf: 0,
   pdfDirtyPageIndexes: new Set(),
@@ -227,7 +226,6 @@ const state = {
 };
 
 const els = {
-  docList: document.querySelector('#docList'),
   frame: document.querySelector('#readerFrame'),
   highlightOverview: document.querySelector('#highlightOverview'),
   htmlSourceToolbar: document.querySelector('#htmlSourceToolbar'),
@@ -237,7 +235,6 @@ const els = {
   htmlSourceZoomInBtn: document.querySelector('#htmlSourceZoomInBtn'),
   htmlSourceZoomResetBtn: document.querySelector('#htmlSourceZoomResetBtn'),
   status: document.querySelector('#status'),
-  reloadBtn: document.querySelector('#reloadBtn'),
   undoBtn: document.querySelector('#undoBtn'),
   redoBtn: document.querySelector('#redoBtn'),
   clipToolBtn: document.querySelector('#clipToolBtn'),
@@ -253,7 +250,6 @@ const els = {
   moveSourceBookmarkDownBtn: document.querySelector('#moveSourceBookmarkDownBtn'),
   renameSourceBookmarkBtn: document.querySelector('#renameSourceBookmarkBtn'),
   insertSourceBookmarkBtn: document.querySelector('#insertSourceBookmarkBtn'),
-  cancelModeBtn: document.querySelector('#cancelModeBtn'),
   readingModeBtn: document.querySelector('#readingModeBtn'),
   readingHighlightBtn: document.querySelector('#readingHighlightBtn'),
   selectionHighlightToolbar: document.querySelector('#selectionHighlightToolbar'),
@@ -274,10 +270,6 @@ const els = {
   quickStartBtn: document.querySelector('#quickStartBtn'),
   sourceFileInput: document.querySelector('#sourceFileInput'),
   appVersion: document.querySelector('#appVersion'),
-  libraryChooserPanel: document.querySelector('#libraryChooserPanel'),
-  libraryChooserTitle: document.querySelector('#libraryChooserTitle'),
-  libraryChooserList: document.querySelector('#libraryChooserList'),
-  libraryChooserCloseBtn: document.querySelector('#libraryChooserCloseBtn'),
   appDialog: document.querySelector('#appDialog'),
   appDialogTitle: document.querySelector('#appDialogTitle'),
   appDialogBody: document.querySelector('#appDialogBody'),
@@ -405,8 +397,6 @@ function bindChromeEvents() {
     libraryLink.href = urlWithStorage('library.html', {}, state.storageMode);
     libraryLink.addEventListener('click', () => readerPerformance.mark('library-navigation-click'));
   }
-  els.reloadBtn.addEventListener('click', () => loadDocument(state.docId));
-  els.cancelModeBtn.addEventListener('click', () => setMode('select'));
   els.readingModeBtn.addEventListener('click', toggleReadingMode);
   els.readingHighlightBtn.addEventListener('click', toggleReadingHighlights);
   els.highlightWithNoteSelectionBtn.addEventListener('click', () => createHighlightFromCurrentTarget(true).catch((error) => setStatus(error.message, true)));
@@ -443,12 +433,6 @@ function bindChromeEvents() {
   els.importSourceBtn?.addEventListener('click', () => startSourceImport().catch((error) => setStatus(error.message, true)));
   els.quickStartBtn?.addEventListener('click', () => startQuickStartImport().catch((error) => setStatus(error.message, true)));
   els.sourceFileInput?.addEventListener('change', () => importSelectedSourceFile(els.sourceFileInput).catch((error) => setStatus(error.message, true)));
-  els.libraryChooserCloseBtn?.addEventListener('click', () => finishLibrarySourceChoice(null).catch((error) => setStatus(error.message, true)));
-  els.libraryChooserList?.addEventListener('click', (event) => {
-    const button = event.target?.closest?.('[data-library-doc-id]');
-    if (!button) return;
-    finishLibrarySourceChoice(button.dataset.libraryDocId).catch((error) => setStatus(error.message, true));
-  });
   els.importBundleBtn?.addEventListener('click', () => startSourceImport().catch((error) => setStatus(error.message, true)));
   els.bundleFileInput?.addEventListener('change', () => importSelectedSourceFile(els.bundleFileInput).catch((error) => setStatus(error.message, true)));
   els.exportBundleBtn?.addEventListener('click', () => exportCurrentBundle().catch((error) => setSaveFailure(error)));
@@ -573,7 +557,6 @@ function postReaderLifecycleToFrame(lifecycleState) {
 
 async function loadDocuments() {
   state.documents = await storage.listDocuments();
-  renderDocumentList();
   syncBundleControls();
 }
 
@@ -581,19 +564,6 @@ async function rememberedDocumentId() {
   const docId = await storage.getLastOpenDocumentId?.();
   if (!docId) return null;
   return state.documents.some((doc) => doc.id === docId) ? docId : null;
-}
-
-function renderDocumentList() {
-  if (!els.docList || els.docList.getAttribute('aria-hidden') === 'true') return;
-  els.docList.innerHTML = state.documents.map((doc) => `
-    <button class="doc-card ${doc.id === state.docId ? 'is-active' : ''}" type="button" data-doc-id="${escapeAttr(doc.id)}">
-      <span class="doc-title">${escapeHtml(doc.title)}</span>
-      <span class="doc-id">${escapeHtml(doc.id)}</span>
-    </button>
-  `).join('');
-  els.docList.querySelectorAll('[data-doc-id]').forEach((button) => {
-    button.addEventListener('click', () => loadDocument(button.dataset.docId));
-  });
 }
 
 function showSourceStartPanel() {
@@ -889,56 +859,6 @@ function acceptForImportKind(importKind) {
   if (importKind === 'bundle') return '.annotator.zip,.zip,application/zip';
   if (importKind === 'library') return '.annotator-library.zip,.zip,application/zip';
   return '.html,.htm,text/html,.pdf,application/pdf,.annotator.zip,.annotator-library.zip,.zip,application/zip';
-}
-
-async function chooseLibraryDocument(defaultDocument, library) {
-  const entries = library?.entries || [];
-  if (!entries.length) return defaultDocument;
-  return new Promise((resolve) => {
-    state.libraryChooser = {
-      defaultDocument,
-      library,
-      resolve
-    };
-    renderLibrarySourceChooser(defaultDocument, library);
-  });
-}
-
-function renderLibrarySourceChooser(defaultDocument, library) {
-  if (!els.libraryChooserPanel || !els.libraryChooserList) {
-    finishLibrarySourceChoice(defaultDocument?.id).catch((error) => setStatus(error.message, true));
-    return;
-  }
-  const entries = [...(library?.entries || [])].sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
-  const activeDocId = defaultDocument?.id || entries.find((entry) => entry.id === library?.activeEntryId)?.docId || entries[0]?.docId || '';
-  if (els.libraryChooserTitle) els.libraryChooserTitle.textContent = library?.title || 'Choose a source';
-  els.libraryChooserList.innerHTML = entries.map((entry, index) => {
-    const title = entry.title || entry.docId || `Source ${index + 1}`;
-    const active = entry.docId === activeDocId;
-    return `
-      <button class="library-source-button ${active ? 'is-active' : ''}" type="button" data-library-doc-id="${escapeAttr(entry.docId)}">
-        <span class="library-source-title">${escapeHtml(title)}</span>
-        <span class="library-source-meta">${active ? 'Active' : `Source ${index + 1}`}</span>
-      </button>
-    `;
-  }).join('');
-  els.libraryChooserPanel.hidden = false;
-  requestAnimationFrame(() => {
-    const activeButton = els.libraryChooserList.querySelector('.library-source-button.is-active')
-      || els.libraryChooserList.querySelector('.library-source-button');
-    activeButton?.focus?.();
-  });
-}
-
-async function finishLibrarySourceChoice(docId) {
-  const chooser = state.libraryChooser;
-  if (!chooser) return;
-  state.libraryChooser = null;
-  if (els.libraryChooserPanel) els.libraryChooserPanel.hidden = true;
-  const selectedDocId = docId || chooser.defaultDocument?.id || chooser.library?.entries?.[0]?.docId || null;
-  if (selectedDocId) await storage.rememberDocumentOpen?.(selectedDocId);
-  const document = selectedDocId ? await storage.getDocument(selectedDocId) : chooser.defaultDocument;
-  chooser.resolve(document || chooser.defaultDocument || null);
 }
 
 async function confirmReplaceCurrentSource() {
@@ -1403,7 +1323,6 @@ async function loadDocument(docId) {
   hideSelectionHighlightToolbar();
   state.lastReaderPosition = null;
   setMode('select');
-  renderDocumentList();
   setStatus('Loading document…');
   try {
     state.pendingReaderPosition = await readerPositionPromise;
@@ -1543,13 +1462,6 @@ async function reloadAnnotationsAndRender(activeAnnotationId = null) {
   }
   renderAnnotations();
   renderNoteList();
-}
-
-async function reloadFrameOnly() {
-  const documentRecord = state.currentDocument || await storage.getDocument(state.docId);
-  await loadReaderFrame(await documentRenderUrl(documentRecord));
-  await instrumentIframe();
-  renderAnnotations();
 }
 
 function loadReaderFrame(src) {
@@ -4069,10 +3981,6 @@ function handleEscapeKey(event) {
   }
   if (state.pdfHighlightSession) {
     finishPdfHighlightDraft(false).catch((error) => setStatus(error.message, true));
-    handled = true;
-  }
-  if (state.libraryChooser) {
-    finishLibrarySourceChoice(null).catch((error) => setStatus(error.message, true));
     handled = true;
   }
   if (els.selectionHighlightToolbar && !els.selectionHighlightToolbar.hidden) {
@@ -11584,7 +11492,6 @@ function setMode(mode) {
   }
   if (mode === 'blank-note' && isFocusModeActive()) {
     state.mode = 'select';
-    els.cancelModeBtn.disabled = true;
     state.attachTargetAnnotationId = null;
     state.removeTargetAnnotationId = null;
     syncCompatibilityControls();
@@ -11596,7 +11503,6 @@ function setMode(mode) {
     finishPdfHighlightDraft(false).catch((error) => setStatus(error.message, true));
   }
   state.mode = mode;
-  els.cancelModeBtn.disabled = mode === 'select';
   syncCompatibilityControls();
   if (mode === 'blank-note' || mode === 'pdf-highlight') {
     state.attachTargetAnnotationId = null;
@@ -12527,10 +12433,6 @@ function hasClientPoint(event) {
 
 function distance(a, b) {
   return Math.hypot((a.x || 0) - (b.x || 0), (a.y || 0) - (b.y || 0));
-}
-
-function drawInkToCanvas(canvas, strokes, activeStroke) {
-  drawInkSurface(canvas, strokes, activeStroke);
 }
 
 function requestSideInkRender(canvas) {
