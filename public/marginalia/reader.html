@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Marginalia</title>
   <meta name="application-title" content="Reader">
-  <link rel="manifest" href="manifest.webmanifest?v=20261212-202121">
+  <link rel="manifest" href="manifest.webmanifest?v=20261212-205332">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -22,6 +22,12 @@
       </button>
       <button id="splitNotesBtn" class="rail-button split-notes-button" type="button" title="Open split notes window" aria-label="Open split notes window" aria-pressed="false">
         <span class="split-notes-icon" aria-hidden="true"></span>
+      </button>
+      <button id="scrollSyncBtn" class="rail-button" type="button" aria-label="Sync source, notes and navigator scrolling" aria-pressed="true" data-reader-tooltip="Scroll source, notes and navigator independently" hidden>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>
+          <path class="sync-off-slash" d="M2 2l20 20"/>
+        </svg>
       </button>
       <button id="importBundleBtn" class="rail-button" type="button" title="Import source, bundle, or library" aria-label="Import source, bundle, or library">I</button>
       <button id="exportBundleBtn" class="rail-button" type="button" title="Save current source" aria-label="Save current source">S</button>

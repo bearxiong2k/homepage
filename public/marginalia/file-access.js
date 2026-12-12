@@ -248,13 +248,24 @@ export async function writeBytesToFileHandle(handle, bytes, mimeType = 'applicat
   if (!(await ensureFileHandlePermission(handle, 'readwrite'))) {
     throw new Error('Permission to write the current file was not granted.');
   }
+  await writeBlobToHandle(handle, new Blob([bytes], { type: mimeType }));
+  fileAccessPerformance.measure('save-file', startedAt, { bytes: bytes.length });
+}
+
+async function writeBlobToHandle(handle, blob) {
   const writable = await handle.createWritable();
   try {
-    await writable.write(new Blob([bytes], { type: mimeType }));
-  } finally {
-    await writable.close();
+    await writable.write(blob);
+  } catch (error) {
+    // Closing publishes the replacement. Keep the original file if writing failed.
+    try {
+      await writable.abort?.();
+    } catch {
+      // The stream may already have errored. Keep the original failure.
+    }
+    throw error;
   }
-  fileAccessPerformance.measure('save-file', startedAt, { bytes: bytes.length });
+  await writable.close();
 }
 
 export async function ensureFileHandlePermission(handle, mode = 'readwrite') {
@@ -755,12 +766,7 @@ async function writeFileToDirectoryHandle(directoryHandle, path, data) {
   let current = directoryHandle;
   for (const part of parts) current = await current.getDirectoryHandle(part, { create: true });
   const fileHandle = await current.getFileHandle(filename, { create: true });
-  const writable = await fileHandle.createWritable();
-  try {
-    await writable.write(new Blob([data instanceof Uint8Array ? data : new Uint8Array(data || [])]));
-  } finally {
-    await writable.close();
-  }
+  await writeBlobToHandle(fileHandle, new Blob([data instanceof Uint8Array ? data : new Uint8Array(data || [])]));
 }
 
 async function writeJsonFileToDirectoryHandle(directoryHandle, path, value) {

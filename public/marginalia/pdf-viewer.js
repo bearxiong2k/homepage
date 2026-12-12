@@ -11,6 +11,7 @@ import {
   DEFAULT_RENDERED_SURFACE_LIMIT,
   estimatedPageMetrics,
   evictionOrder,
+  insertPdfPageNode,
   pageWindowNumbers,
   virtualGapHeight
 } from './pdf-page-window.js';
@@ -54,7 +55,6 @@ const horizontalPanLockBtn = document.querySelector('#horizontalPanLockBtn');
 const zoomLockBtn = document.querySelector('#zoomLockBtn');
 const toolbar = document.querySelector('#pdfToolbar');
 const toolbarToggleBtn = document.querySelector('#toolbarToggleBtn');
-const findIndexEl = document.querySelector('#pdfFindIndex');
 const pageRecords = new Map();
 const orderedPageRecordEntries = [];
 const pageShellPromises = new Map();
@@ -68,6 +68,7 @@ const pdfFindTextByPage = new Map();
 const pdfFindPageElements = new Map();
 const pdfFindIndexFailures = new Set();
 let pageMetrics = [];
+let pdfRootDocumentTop = 0;
 const MAX_RENDER_CONCURRENCY = 2;
 const MAX_SCROLL_RENDER_CONCURRENCY = 1;
 const MAX_TEXT_LAYER_CONCURRENCY = 1;
@@ -170,6 +171,16 @@ document.addEventListener('reader-reading-mode-change', scheduleZoomRefresh);
 document.addEventListener('reader-side-note-layout-change', handleReaderSideNoteLayoutChange);
 document.addEventListener('reader-pdf-ensure-page', handleReaderPdfEnsurePage);
 document.addEventListener('reader-pdf-highlight-overview-request', handleReaderPdfHighlightOverviewRequest);
+document.addEventListener('reader-pdf-document-point-request', (event) => {
+  const { documentY } = event.detail;
+  const metric = metricForDocumentY(pageMetrics, documentY);
+  if (!metric) return;
+  event.detail.point = {
+    pageIndex: metric.pageIndex,
+    top: metric.top,
+    ratio: pageRatioForMetric(metric, documentY)
+  };
+});
 document.addEventListener('reader-pdf-restore-view-state', handleReaderPdfRestoreViewState);
 document.addEventListener('visibilitychange', handleViewerVisibilityChange);
 window.addEventListener('pagehide', () => suspendPdfViewer('pagehide'));
@@ -177,7 +188,7 @@ window.addEventListener('beforeunload', teardownPdfViewer);
 window.addEventListener('message', handleReaderLifecycleMessage);
 window.addEventListener('resize', scheduleZoomRefresh);
 window.addEventListener('scroll', handlePdfWindowScroll, { passive: true });
-findIndexEl?.addEventListener('beforematch', handlePdfFindBeforeMatch);
+root.addEventListener('beforematch', handlePdfFindBeforeMatch);
 
 syncHorizontalPanLock();
 syncZoomLock();
@@ -221,7 +232,7 @@ async function renderPdf() {
 }
 
 function startPdfFindIndex() {
-  if (!pdfDocument || !findIndexEl) return;
+  if (!pdfDocument) return;
   cancelPdfFindIndexSchedule();
   pdfFindIndexGeneration += 1;
   pdfFindIndexQueue = pdfSearchPageOrder(pdfDocument.numPages, currentPageNumber)
@@ -235,7 +246,6 @@ function startPdfFindIndex() {
 function schedulePdfFindIndexWork(options = {}) {
   if (options.urgent) pdfFindIndexUrgent = true;
   if (!pdfDocument
-    || !findIndexEl
     || viewerSuspended
     || pdfFindIndexActivePage
     || !pdfFindIndexQueue.length) {
@@ -302,19 +312,25 @@ async function runPdfFindIndexWork() {
 }
 
 function ensurePdfFindPageElement(pageNumber, text) {
-  if (!findIndexEl || !text) return null;
-  let pageEl = pdfFindPageElements.get(pageNumber);
-  if (!pageEl) {
-    pageEl = document.createElement('div');
-    pageEl.className = 'pdf-find-page';
-    pageEl.dataset.pageNumber = String(pageNumber);
-    findIndexEl.append(pageEl);
-    pdfFindPageElements.set(pageNumber, pageEl);
-  }
-  pageEl.textContent = text;
-  pageEl.dataset.lineCount = String(text.split('\n').length);
+  if (!text) return null;
+  const existing = pdfFindPageElements.get(pageNumber);
+  if (existing) return existing;
+  const pageEl = document.createElement('div');
+  pageEl.className = 'pdf-find-page';
+  pageEl.setAttribute('aria-hidden', 'true');
+  const lines = text.split('\n');
+  if (PDF_FIND_UNTIL_FOUND_SUPPORTED) {
+    for (const [i, line] of lines.entries()) {
+      const span = document.createElement('span');
+      span.textContent = line + (i + 1 < lines.length ? '\n' : '');
+      pageEl.append(span);
+    }
+  } else pageEl.textContent = text;
+  pageEl.dataset.lineCount = String(lines.length);
+  pdfFindPageElements.set(pageNumber, pageEl);
   syncPdfFindPageGeometry(pageNumber, pageEl);
   syncPdfFindPageSearchability(pageNumber);
+  insertPdfPageNode(root, pageEl, pageNumber, { proxy: true });
   return pageEl;
 }
 
@@ -327,7 +343,7 @@ function syncPdfFindIndexGeometry() {
 function syncPdfFindPageGeometry(pageNumber, pageEl = pdfFindPageElements.get(pageNumber)) {
   const metric = pageMetrics[pageNumber - 1];
   if (!pageEl || !metric) return;
-  const top = `${Math.max(0, Math.round(metric.top))}px`;
+  const top = `${Math.max(0, Math.round(metric.top - pdfRootDocumentTop))}px`;
   const height = Math.max(1, Math.round(metric.height));
   const lineCount = Math.max(1, Number(pageEl.dataset.lineCount) || 1);
   const lineHeight = `${Number(Math.max(1, height / lineCount).toFixed(3))}px`;
@@ -340,10 +356,21 @@ function syncPdfFindPageSearchability(pageNumber) {
   const pageEl = pdfFindPageElements.get(pageNumber);
   if (!pageEl) return;
   const record = pageRecords.get(pageNumber);
-  const hasLiveText = record?.pageEl?.dataset?.textLayer === 'ready'
-    && Boolean(record.textLayerEl?.textContent?.trim());
+  // Zoom keeps the previous text visible until the replacement canvas arrives.
+  const layer = record?.surfaceEl.querySelector('.pdf-page-text-layer');
   const matchPending = pageEl.dataset.matchPending === 'true';
   if (matchPending && !record) delete pageEl.dataset.matchPending;
+  if ((!matchPending || !layer) && pageEl.classList.contains('is-aligned')) {
+    pageEl.classList.remove('is-aligned');
+    for (const span of pageEl.children) span.removeAttribute('style');
+  }
+  if (layer && record.pageEl.dataset.textLayer === 'ready') {
+    // A hidden match loses Chrome's current range. Keep its original node
+    // searchable until the reader interacts with the page or it leaves memory.
+    layer.inert = matchPending;
+    if (matchPending) alignPdfFindLines(pageEl, layer);
+  }
+  const hasLiveText = Boolean(layer && !layer.inert && layer.textContent.trim());
   const visibility = pdfSearchProxyVisibility({
     hasLiveText,
     matchPending: matchPending && Boolean(record),
@@ -362,6 +389,51 @@ function syncPdfFindPageSearchability(pageNumber) {
   pageEl.removeAttribute('hidden');
 }
 
+function alignPdfFindLines(proxy, layer) {
+  const page = layer.getBoundingClientRect();
+  if (!page.width || !page.height) return;
+  const lines = [];
+  let line = null;
+  for (const item of layer.children) {
+    if (item.tagName === 'BR') {
+      if (line) lines.push(line);
+      line = null;
+    } else if (item.textContent.trim()) {
+      const rect = item.getBoundingClientRect();
+      if (!line) line = { left: rect.left, right: rect.right, top: rect.top, height: rect.height, font: item.style.fontFamily };
+      line.left = Math.min(line.left, rect.left);
+      line.right = Math.max(line.right, rect.right);
+    }
+  }
+  if (line) lines.push(line);
+  const spans = Array.from(proxy.children).filter((span) => span.textContent.trim());
+  if (lines.length !== spans.length) return;
+  proxy.classList.add('is-aligned');
+  for (const [index, span] of spans.entries()) {
+    const { left, right, top, height, font } = lines[index];
+    span.style.left = `${left - page.left}px`;
+    span.style.top = `${top - page.top}px`;
+    span.style.font = `${height}px/1 ${font || 'sans-serif'}`;
+  }
+  const naturalWidths = spans.map((span) => span.offsetWidth);
+  for (const [index, span] of spans.entries()) {
+    const line = lines[index];
+    if (naturalWidths[index]) span.style.transform = `scaleX(${(line.right - line.left) / naturalWidths[index]})`;
+  }
+}
+
+function releasePdfFindMatches(event) {
+  if (event?.type === 'pointermove' && !event.movementX && !event.movementY) return;
+  for (const type of ['pointerdown', 'pointermove', 'keydown']) {
+    document.removeEventListener(type, releasePdfFindMatches, true);
+  }
+  for (const [pageNumber, proxy] of pdfFindPageElements) {
+    if (proxy.dataset.matchPending !== 'true') continue;
+    delete proxy.dataset.matchPending;
+    syncPdfFindPageSearchability(pageNumber);
+  }
+}
+
 function handlePdfFindShortcut(event) {
   if (String(event.key || '').toLowerCase() !== 'f'
     || (!event.metaKey && !event.ctrlKey)
@@ -371,10 +443,7 @@ function handlePdfFindShortcut(event) {
 
 function beginPdfFindNavigationSession() {
   pdfFindNavigationRequestId += 1;
-  for (const [pageNumber, pageEl] of pdfFindPageElements) {
-    delete pageEl.dataset.matchPending;
-    syncPdfFindPageSearchability(pageNumber);
-  }
+  releasePdfFindMatches();
   document.documentElement.dataset.pdfFindNavigation = 'ready';
   schedulePdfFindIndexWork({ urgent: true });
 }
@@ -388,6 +457,9 @@ function handlePdfFindBeforeMatch(event) {
   if (!pageNumber) return;
   const requestId = ++pdfFindNavigationRequestId;
   matchPage.dataset.matchPending = 'true';
+  for (const type of ['pointerdown', 'pointermove', 'keydown']) {
+    document.addEventListener(type, releasePdfFindMatches, true);
+  }
   document.documentElement.dataset.pdfFindNavigation = 'matching';
   document.documentElement.dataset.pdfFindMatchPage = String(pageNumber);
   requestAnimationFrame(() => {
@@ -440,11 +512,11 @@ function teardownPdfFindIndex() {
   pdfFindIndexQueue = [];
   pdfFindIndexActivePage = 0;
   pdfFindTextByPage.clear();
+  for (const pageEl of pdfFindPageElements.values()) pageEl.remove();
   pdfFindPageElements.clear();
   pdfFindIndexFailures.clear();
   pdfFindIndexCharacterCount = 0;
   pdfFindNavigationRequestId += 1;
-  findIndexEl?.replaceChildren();
   updatePdfFindIndexDiagnostics();
 }
 
@@ -562,15 +634,14 @@ async function ensureCommittedPageWindow(pageNumber, annotationRequestId = null)
 function rebuildVirtualPageLayout() {
   if (!pdfDocument || !root) return;
   observer?.disconnect();
-  const nodes = [];
+  root.querySelectorAll('.pdf-page-gap').forEach((gap) => gap.remove());
   let previousPage = 0;
   for (const [pageNumber, record] of orderedPageRecords()) {
-    if (pageNumber > previousPage + 1) nodes.push(createVirtualGap(previousPage + 1, pageNumber - 1));
-    nodes.push(record.pageEl);
+    if (pageNumber > previousPage + 1) insertVirtualGap(previousPage + 1, pageNumber - 1);
+    insertPdfPageNode(root, record.pageEl, pageNumber);
     previousPage = pageNumber;
   }
-  if (previousPage < pdfDocument.numPages) nodes.push(createVirtualGap(previousPage + 1, pdfDocument.numPages));
-  root.replaceChildren(...nodes);
+  if (previousPage < pdfDocument.numPages) insertVirtualGap(previousPage + 1, pdfDocument.numPages);
   for (const [pageNumber, record] of orderedPageRecords()) {
     observer?.observe(record.pageEl);
     if (!record.shellNotified) {
@@ -580,14 +651,14 @@ function rebuildVirtualPageLayout() {
   }
 }
 
-function createVirtualGap(startPage, endPage) {
+function insertVirtualGap(startPage, endPage) {
   const gap = document.createElement('div');
   gap.className = 'pdf-page-gap';
   gap.dataset.startPage = String(startPage);
   gap.dataset.endPage = String(endPage);
   gap.setAttribute('aria-hidden', 'true');
   gap.style.height = `${Math.max(1, virtualGapHeight(pageMetrics, startPage, endPage, PDF_PAGE_GAP))}px`;
-  return gap;
+  insertPdfPageNode(root, gap, startPage);
 }
 
 function evictPageRecord(pageNumber) {
@@ -860,6 +931,8 @@ async function renderPage(record, generation, renderToken) {
   const outputViewport = page.getViewport({ scale: cssScale * outputScale });
   const textLayerEl = document.createElement('div');
   textLayerEl.className = 'textLayer pdf-page-text-layer';
+  // Keep partial PDF.js output out of Find until it can replace the proxy.
+  textLayerEl.inert = true;
   textLayerEl.setAttribute('aria-label', `Page ${pageNumberFromElement(pageEl)} text`);
   textLayerEl.tabIndex = -1;
   textLayerEl.style.setProperty('--total-scale-factor', String(cssScale));
@@ -890,6 +963,7 @@ async function renderPage(record, generation, renderToken) {
   canvas.after(textLayerEl);
   record.textLayerEl = textLayerEl;
   record.pageEl.dataset.textLayer = 'pending';
+  syncPdfFindPageSearchability(pageNumberFromElement(pageEl));
   notifyPageChanged(pageNumberFromElement(pageEl), 'canvas');
   queueTextLayerRender(pageNumberFromElement(pageEl));
   drainTextLayerQueue();
@@ -915,6 +989,8 @@ function evictRenderedSurfaces(limit = DEFAULT_RENDERED_SURFACE_LIMIT) {
 
 function releasePageSurface(pageNumber, record, options = {}) {
   if (!record) return;
+  const proxy = pdfFindPageElements.get(pageNumber);
+  if (proxy) delete proxy.dataset.matchPending;
   record.renderToken = Symbol(`released-${pageNumber}`);
   record.renderTask?.cancel?.();
   record.textLayer?.cancel?.();
@@ -1018,6 +1094,7 @@ async function renderTextLayer(record, textLayerEl, viewport, generation, render
     });
     await record.textLayer.render();
     if (record.renderToken !== renderToken || generation !== zoomGeneration) return false;
+    textLayerEl.inert = false;
     record.pageEl.dataset.textLayer = textLayerEl.childElementCount ? 'ready' : 'empty';
     syncPdfFindPageSearchability(pageNumberFromElement(record.pageEl));
     syncPdfPageAccessibility(record);
@@ -1099,12 +1176,13 @@ function rebuildPageMetrics() {
   );
   root.style.width = `${contentWidth}px`;
   const rootRect = root.getBoundingClientRect();
+  pdfRootDocumentTop = window.scrollY + rootRect.top;
   const rootStyle = getComputedStyle(root);
   const paddingTop = Number.parseFloat(rootStyle.paddingTop) || 0;
   const gap = Number.parseFloat(rootStyle.rowGap || rootStyle.gap) || PDF_PAGE_GAP;
   pageMetrics = estimatedPageMetrics({
     pageCount: pdfDocument.numPages,
-    rootTop: window.scrollY + rootRect.top,
+    rootTop: pdfRootDocumentTop,
     paddingTop,
     gap,
     zoomScale: Number.isFinite(previewZoomScale)

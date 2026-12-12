@@ -18,6 +18,7 @@ import { normalizePdfViewState } from './pdf-zoom-lock.js';
 import { normalizeSplitPageZoom, SPLIT_PAGE_ZOOM_DEFAULT } from './split-page-zoom.js';
 import { normalizeSourceBookmarkRecord } from './source-bookmarks.js';
 
+export const DEFAULT_LIBRARY_TITLE = 'Marginalia library';
 const DB_NAME = 'annotator-reader';
 const DB_VERSION = 5;
 const DOCUMENT_NOTE_STATS_VERSION = 1;
@@ -521,9 +522,9 @@ export class IndexedDbStorageAdapter {
     return true;
   }
 
-  async setCurrentLibraryFileHandle(handle) {
+  async setCurrentLibraryFileHandle(handle, expectedLibraryId = null) {
     const context = await this.getCurrentLibraryContext();
-    if (!context || !handle) return false;
+    if (!context || !handle || (expectedLibraryId && context.id !== expectedLibraryId)) return false;
     const fileHandleName = handle.name || context.fileHandleName || '';
     await this.writeCurrentLibraryContext({
       ...context,
@@ -924,9 +925,9 @@ export class IndexedDbStorageAdapter {
     }, bundleImportIdentityHints(parsedBundles.map(({ bundle }) => bundle)));
   }
 
-  async exportCurrentLibraryData() {
+  async exportCurrentLibraryData(context = null) {
     const startedAt = storagePerformance.now();
-    const context = await this.getCurrentLibraryContext();
+    context ??= await this.getCurrentLibraryContext();
     if (!context) throw new Error('No current library package is open.');
     const entries = (await Promise.all((context.entries || []).map(async (entry, index) => {
       const document = await this.getDocument(entry.docId);
@@ -952,9 +953,9 @@ export class IndexedDbStorageAdapter {
     return library;
   }
 
-  async exportCurrentLibraryPackage() {
+  async exportCurrentLibraryPackage(context = null) {
     const startedAt = storagePerformance.now();
-    const library = await this.exportCurrentLibraryData();
+    const library = await this.exportCurrentLibraryData(context);
     const entries = [];
     for (const entry of library.entries) {
       const { bundle, ...metadata } = entry;
@@ -971,9 +972,9 @@ export class IndexedDbStorageAdapter {
     return bytes;
   }
 
-  async exportCurrentLibraryFolderFiles() {
+  async exportCurrentLibraryFolderFiles(context = null) {
     const startedAt = storagePerformance.now();
-    const library = await this.exportCurrentLibraryData();
+    const library = await this.exportCurrentLibraryData(context);
     const files = await createLibraryFolderFiles(library);
     storagePerformance.measure('save-library-folder', startedAt, {
       entries: library.entries.length,
@@ -1003,7 +1004,7 @@ export class IndexedDbStorageAdapter {
     return context;
   }
 
-  async createCurrentLibraryFromDocuments(activeDocId = null, title = 'Annotator library') {
+  async prepareLibraryFromDocuments(activeDocId = null) {
     const documents = (await this.listDocuments())
       .slice()
       .sort(compareDocumentsForLibrary);
@@ -1015,16 +1016,14 @@ export class IndexedDbStorageAdapter {
       lastOpenedAt: document.id === activeDocId ? new Date().toISOString() : ''
     }));
     const activeEntryId = entries.find((entry) => entry.docId === activeDocId)?.id || entries[0]?.id || null;
-    const context = {
-      id: activeEntryId || safeId(title || 'annotator-library'),
-      title: title || (documents.length === 1 ? documents[0].title || documents[0].id : 'Annotator library'),
+    return {
+      id: activeEntryId || safeId(DEFAULT_LIBRARY_TITLE),
+      title: DEFAULT_LIBRARY_TITLE,
       activeEntryId,
       folders: [],
       entries,
       updatedAt: new Date().toISOString()
     };
-    await this.writeCurrentLibraryContext(context);
-    return context;
   }
 
   async deleteLibraryBundle(entryId) {
@@ -1082,17 +1081,19 @@ export class IndexedDbStorageAdapter {
     return true;
   }
 
-  async writeCurrentLibraryContext(context) {
+  async writeCurrentLibraryContext(context, { ifEmpty = false } = {}) {
     const db = await openDb();
     const library = normalizeCurrentLibraryContext(context);
     await writeTransaction(db, ['appMeta'], (stores) => {
-      stores.appMeta.put({
+      const record = {
         key: APP_META_CURRENT_LIBRARY,
         library: {
           ...library,
           updatedAt: new Date().toISOString()
         }
-      });
+      };
+      if (ifEmpty) stores.appMeta.add(record);
+      else stores.appMeta.put(record);
     });
   }
 

@@ -57,6 +57,7 @@ const state = {
   activeAnnotationId: null,
   sideNoteRelocation: null,
   sourceScrollY: 0,
+  scrollLinked: true,
   sourceScrollHeight: 0,
   sourceViewportHeight: 0,
   inkTool: 'pen',
@@ -184,7 +185,7 @@ function init() {
     if (state.jumpToNoteRaf) cancelAnimationFrame(state.jumpToNoteRaf);
     cancelRemoteScrollFollower();
     state.navigatorScrollSync?.destroy();
-    state.channel?.post('close-notes');
+    state.channel?.post('close-notes', { scrollY: els.scroller.scrollTop });
     storage.revokeAllNoteImageUrls?.();
   });
   state.channel.post('notes-ready');
@@ -200,6 +201,10 @@ function handleSessionMessage(envelope) {
   }
   if (type === 'source-scroll') {
     applySourceScroll(payload.scrollY, envelope.sentAt);
+    return;
+  }
+  if (type === 'scroll-sync') {
+    setScrollLinked(payload.linked, payload.scrollY);
     return;
   }
   if (type === 'note-relocation-complete') {
@@ -255,7 +260,10 @@ function applySourceState(payload, sentAt = 0) {
   renderNavigator();
   state.navigatorScrollSync?.invalidate();
   focusPendingSplitTextBlock();
-  if (initialState) applySourceScroll(state.sourceScrollY, sentAt);
+  if (initialState && payload.detachedNoteScrollTop != null) {
+    setScrollLinked(false, state.sourceScrollY);
+    els.scroller.scrollTop = payload.detachedNoteScrollTop;
+  } else if (initialState) applySourceScroll(state.sourceScrollY, sentAt);
   setStatus(splitNoteAnnotations().length ? 'Split notes synced.' : 'No notes in this source.');
 }
 
@@ -575,8 +583,10 @@ function handleSplitPageZoomShortcut(event) {
   constrainNotesPanelWidthToViewport();
   renderSideNotes();
   els.scroller.scrollTop = scrollY;
-  state.lastLocalScrollSentAt = Date.now();
-  state.channel?.post('notes-scroll', { scrollY });
+  if (state.scrollLinked) {
+    state.lastLocalScrollSentAt = Date.now();
+    state.channel?.post('notes-scroll', { scrollY });
+  }
   setStatus(`Split notes page zoom: ${Math.round(state.splitPageZoom * 100)}%.`);
   return true;
 }
@@ -884,6 +894,7 @@ function restoreSplitSideNoteFocus(snapshot) {
 }
 
 function renderNavigator() {
+  const restoreDetachedScroll = state.navigatorScrollSync?.beforeListRender(docId, state.navigatorView);
   const focusSnapshot = captureSplitNavigatorFocus();
   const noteCount = splitNoteAnnotations().length;
   const notes = state.navigatorView === 'notes'
@@ -902,6 +913,7 @@ function renderNavigator() {
       return;
     }
     for (const entry of highlights) els.noteList.append(createHighlightNavigatorCard(entry));
+    restoreDetachedScroll?.();
     restoreSplitNavigatorFocus(focusSnapshot);
     return;
   }
@@ -923,6 +935,7 @@ function renderNavigator() {
   for (const annotation of notes) {
     els.noteList.append(createNavigatorCard(annotation));
   }
+  restoreDetachedScroll?.();
   restoreSplitNavigatorFocus(focusSnapshot);
 }
 
@@ -1655,10 +1668,22 @@ function alignSplitHighlightToCenter(annotationId, targetIndex) {
   state.channel?.post('jump-to-annotation', { annotationId, targetIndex });
 }
 
+function setScrollLinked(linked, sourceY) {
+  if (state.scrollRaf) cancelAnimationFrame(state.scrollRaf);
+  state.scrollRaf = 0;
+  cancelRemoteScrollFollower();
+  clearRemoteScrollTarget();
+  state.lastLocalScrollSentAt = 0;
+  state.scrollLinked = linked;
+  state.navigatorScrollSync?.setLinked(linked);
+  if (linked) applySourceScroll(sourceY);
+}
+
 function onNotesScroll() {
   const y = Math.max(0, els.scroller.scrollTop || 0);
   requestSplitJumpToNoteSync();
   if (state.sideNoteRelocation) requestSplitSideNoteLayout();
+  if (!state.scrollLinked) return;
   if (consumeRemoteScrollEcho(y)) return;
   state.sourceScrollY = clampSplitScrollPosition(y, state.sourceScrollHeight, state.sourceViewportHeight);
   state.navigatorScrollSync?.syncFromSource();
@@ -1676,7 +1701,7 @@ function onNotesScroll() {
 }
 
 function applySourceScroll(scrollY, sentAt = 0) {
-  if (Number(sentAt) && Number(sentAt) < state.lastLocalScrollSentAt) return;
+  if (!state.scrollLinked || (Number(sentAt) && Number(sentAt) < state.lastLocalScrollSentAt)) return;
   state.sourceScrollY = clampSplitScrollPosition(scrollY, state.sourceScrollHeight, state.sourceViewportHeight);
   state.navigatorScrollSync?.syncFromSource();
   const y = clampSplitScrollPosition(scrollY, els.scroller.scrollHeight, els.scroller.clientHeight);
@@ -1817,6 +1842,7 @@ function installNavigatorScrollSync() {
 }
 
 function onSplitNavigatorSourceInput() {
+  if (!state.scrollLinked) return;
   state.navigatorScrollSync?.sourceInput();
   cancelRemoteScrollFollower();
   clearRemoteScrollTarget();

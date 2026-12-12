@@ -255,6 +255,7 @@
     }
 
     #pdfRoot {
+      position: relative;
       display: grid;
       justify-content: start;
       gap: 18px;
@@ -301,22 +302,10 @@
       pointer-events: none;
     }
 
-    .pdf-find-index {
-      position: absolute;
-      top: 0;
-      left: 0;
-      z-index: 0;
-      width: 1px;
-      height: 0;
-      overflow: visible;
-      pointer-events: none;
-      contain: style;
-    }
-
     .pdf-find-page {
       position: absolute;
       left: 0;
-      width: min(640px, calc(100vw - 24px));
+      width: min(640px, 100%, calc(100vw - 24px));
       height: 1px;
       overflow: hidden;
       contain: layout style paint;
@@ -326,6 +315,18 @@
       user-select: text;
       -webkit-user-select: text;
       pointer-events: none;
+    }
+
+    .pdf-find-page.is-aligned {
+      z-index: 3;
+      width: 100%;
+      color: transparent;
+    }
+
+    .pdf-find-page.is-aligned > span {
+      position: absolute;
+      white-space: pre;
+      transform-origin: top left;
     }
 
     .pdf-page-canvas {
@@ -461,7 +462,6 @@
   <div id="pdfViewport">
     <main id="pdfRoot" aria-label="PDF pages"></main>
   </div>
-  <div id="pdfFindIndex" class="pdf-find-index" aria-hidden="true"></div>
   <script type="module" src="pdf-viewer.js"></script>
 </body>
 </html>

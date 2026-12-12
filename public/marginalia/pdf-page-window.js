@@ -1,6 +1,24 @@
 export const DEFAULT_LIVE_PAGE_LIMIT = 12;
 export const DEFAULT_RENDERED_SURFACE_LIMIT = 8;
 
+// Native Find follows DOM order. Keep each page's proxy immediately after its
+// live shell, even when the index is populated out of order. Reinserting a
+// retained shell would detach the browser's search range and text selection.
+export function insertPdfPageNode(root, node, pageNumber, { proxy = false } = {}) {
+  if (node.parentNode === root) return;
+  node.dataset.pageNumber = String(pageNumber);
+  const children = root.children;
+  let low = 0;
+  let high = children.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    const number = Number(children[middle].dataset.pageNumber);
+    if (number < pageNumber || (proxy && number === pageNumber)) low = middle + 1;
+    else high = middle;
+  }
+  root.insertBefore(node, children[low] || null);
+}
+
 export function pageWindowNumbers(centerPage, pageCount, options = {}) {
   const total = positiveInteger(pageCount);
   if (!total) return [];

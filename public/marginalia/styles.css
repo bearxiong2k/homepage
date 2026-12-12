@@ -192,6 +192,14 @@ body.is-file-dragging .file-drop-catcher {
   border-color: var(--accent);
 }
 
+#scrollSyncBtn[aria-pressed="true"] .sync-off-slash {
+  display: none;
+}
+
+#scrollSyncBtn[aria-pressed="false"] .sync-off-slash {
+  filter: drop-shadow(0 2px #f2d48d) drop-shadow(0 -2px #f2d48d);
+}
+
 .rail-button.is-active {
   border-color: var(--accent);
   background: #f2d48d;

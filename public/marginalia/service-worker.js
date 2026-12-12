@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'marginalia-static-';
-const APP_VERSION = '20261212-202121';
+const APP_VERSION = '20261212-205332';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 const PDFJS_CMAP_ASSETS = [
   '78-EUC-H.bcmap',
@@ -235,6 +235,7 @@ const CORE_ASSETS = [
   './split-page-zoom.js',
   './bundle.js',
   './file-access.js',
+  './package-save.js',
   './folder-package.js',
   './library-package.js',
   './source-bookmarks.js',

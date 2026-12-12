@@ -1,23 +1,17 @@
 import { APP_VERSION, APP_VERSION_LABEL } from './app-version.js';
 import { marginaliaPerformanceTrace } from './performance-trace.js';
 import { checkNetworkAppVersion, currentStorageMode, registerServiceWorker, setAppWindowTitle, updateAppFromNetwork, urlWithStorage } from './runtime.js';
-import { createStorageAdapter } from './storage-adapter.js';
-import { downloadBytes } from './bundle.js';
+import { createStorageAdapter, DEFAULT_LIBRARY_TITLE } from './storage-adapter.js';
+import { packageSaveNotice, savePackage } from './package-save.js';
 import {
   canUseDirectoryAccess,
   canUseFileSystemAccess,
   pickAnnotatorBundleFile,
-  pickAnnotatorBundleSaveHandle,
   pickAnnotatorPackageDirectory,
   queryFileHandlePermissionState,
-  readParsedPackageFromDirectoryHandle,
-  writeBytesToFileHandle,
-  writeFilesToDirectoryHandle
+  readParsedPackageFromDirectoryHandle
 } from './file-access.js';
-import {
-  libraryFolderNameForTitle
-} from './folder-package.js';
-import { isAnnotatorLibraryFilename, libraryFilenameForTitle } from './library-package.js';
+import { isAnnotatorLibraryFilename } from './library-package.js';
 
 const storageMode = currentStorageMode();
 const storage = createStorageAdapter({ mode: storageMode });
@@ -84,7 +78,9 @@ async function init() {
   bundleFileInput?.addEventListener('change', () => importSelectedBundle().catch(showError));
   importLibraryBtn?.addEventListener('click', () => startLibraryImport().catch(showError));
   libraryFileInput?.addEventListener('change', () => importSelectedLibrary().catch(showError));
-  saveLibraryBtn?.addEventListener('click', () => requestLibrarySave().catch(showError));
+  saveLibraryBtn?.addEventListener('click', () => {
+    requestLibrarySave().catch((error) => appendLibraryLog(`Save failed. ${error.message}`, true));
+  });
   checkForUpdatesBtn?.addEventListener('click', () => checkForAvailableAppUpdate({ log: true }).catch(showError));
   updateAppBtn?.addEventListener('click', () => updateInstalledApp().catch(showError));
   clearLibraryBtn?.addEventListener('click', () => clearBrowserLibrary().catch(showError));
@@ -304,7 +300,6 @@ async function buildLibraryRenderModel() {
     storage.ensureLocalProfile?.()
   ]);
   const handleStatus = initialLibraryHandleStatus(library);
-  if (saveLibraryBtn) saveLibraryBtn.disabled = false;
   if (!documents.length && !library) {
     return {
       documents,
@@ -320,7 +315,7 @@ async function buildLibraryRenderModel() {
       folders: [],
       sourceCount: 0,
       libraryStats: summarizeLibraryStats([], library),
-      libraryTitle: 'Annotator library'
+      libraryTitle: DEFAULT_LIBRARY_TITLE
     };
   }
   const documentsById = new Map(documents.map((doc) => [doc.id, doc]));
@@ -334,7 +329,7 @@ async function buildLibraryRenderModel() {
       }))
       .filter((item) => item.doc)
     : documents.map((doc) => ({ entry: null, doc }));
-  const libraryTitle = library?.title || 'Annotator library';
+  const libraryTitle = library?.title || DEFAULT_LIBRARY_TITLE;
   const folders = library?.folders || [];
   const activeViewMode = library ? libraryViewMode : 'list';
   const rows = orderedItems.map(({ doc, entry }) => ({
@@ -474,19 +469,21 @@ function patchLibraryRenderModelEnrichment(model) {
 }
 
 function initialLibraryHandleStatus(library) {
-  if (!library?.fileHandle && !library?.fileHandleName) {
-    return { label: 'No remembered local package handle', canForget: false, pending: false };
+  if (!library?.fileHandle) {
+    if (library?.fileHandleName) {
+      return { label: `“${library.fileHandleName}” is unavailable. Choose another location when saving.`, canForget: true, pending: false };
+    }
+    const label = canUseDirectoryAccess() || canUseFileSystemAccess()
+      ? 'Choose a location when you save.'
+      : 'Save downloads a ZIP copy.';
+    return { label, canForget: false, pending: false };
   }
-  const { handleType, name } = libraryHandleDescription(library);
-  return { label: `Remembered ${handleType}: ${name}; checking permission...`, canForget: true, pending: true };
+  return { label: `${libraryHandleDescription(library)}. Checking access…`, canForget: true, pending: true };
 }
 
 function unavailableLibraryHandleStatus(library) {
-  if (!library?.fileHandle && !library?.fileHandleName) {
-    return { label: 'No remembered local package handle', canForget: false, pending: false };
-  }
-  const { handleType, name } = libraryHandleDescription(library);
-  return { label: `Remembered ${handleType}: ${name}; permission status unavailable`, canForget: true, pending: false };
+  if (!library?.fileHandle) return initialLibraryHandleStatus(library);
+  return { label: `${libraryHandleDescription(library)}. Access could not be checked.`, canForget: true, pending: false };
 }
 
 function libraryDashboardMarkup(model) {
@@ -512,7 +509,7 @@ function libraryDashboardMarkup(model) {
               ${localProfileStatusMarkup(profile, handleStatus)}
             </aside>
             <section class="library-main">
-              <p class="small">No browser-local sources yet. Save library can initialize an empty local library folder, or import a source, bundle, or library package to begin.</p>
+              <p class="small">Import a source, bundle or library to begin. To start with an empty library, choose Save library.</p>
             </section>
           </div>
         </div>
@@ -533,12 +530,6 @@ function libraryDashboardMarkup(model) {
               <dt>Snapshot</dt>
               <dd data-library-snapshot>${escapeHtml(libraryStats.snapshot)}</dd>
             </div>
-            ${library?.fileHandleName ? `
-              <div>
-                <dt>Local folder</dt>
-                <dd>${escapeHtml(library.fileHandleName)}</dd>
-              </div>
-            ` : ''}
             <div>
               <dt>Profile</dt>
               <dd>${escapeHtml(profile?.name || 'Local profile')}</dd>
@@ -565,7 +556,7 @@ function libraryDashboardMarkup(model) {
 function libraryViewMarkup(model) {
   const viewMode = model.activeViewMode || (model.library ? libraryViewMode : 'list');
   return `
-    ${!model.rows.length ? '<p class="small">This local library has no bundles yet. Import a source or bundle, then save again to update the same library folder.</p>' : ''}
+    ${!model.rows.length ? '<p class="small">This library is empty. Import a source or bundle, then save again to include it in the package.</p>' : ''}
     ${viewMode === 'tree'
       ? libraryTreeMarkup(model.displayRows, model.folders)
       : model.library
@@ -1707,10 +1698,10 @@ async function forgetCurrentLibraryHandle() {
   const library = await storage.getCurrentLibraryContext?.();
   if (!library?.fileHandle && !library?.fileHandleName) return;
   const confirmed = await showAppDialog({
-    title: 'Forget local handle?',
-    body: `Forget the remembered local package location "${library.fileHandleName || 'current library'}". Browser-local sources and notes stay in Marginalia; the next save will ask where to write the library package.`,
+    title: 'Forget save location?',
+    body: `Forget the save location "${library.fileHandleName || 'current library'}". Your sources and notes stay in this browser. You can choose a new location on the next save.`,
     actions: [
-      { value: true, label: 'Forget handle', className: 'primary' },
+      { value: true, label: 'Forget location', className: 'primary' },
       { value: false, label: 'Cancel' }
     ],
     cancelValue: false
@@ -1718,7 +1709,7 @@ async function forgetCurrentLibraryHandle() {
   if (!confirmed) return;
   await storage.clearCurrentLibraryFileHandle?.();
   await refreshLibraryViewFromStorage();
-  appendLibraryLog('Forgot the remembered local package handle. Save will ask for a location next time.');
+  appendLibraryLog('Save location forgotten. Choose a new location on the next save.');
 }
 
 async function updateInstalledApp() {
@@ -1795,10 +1786,10 @@ function localProfileStatusMarkup(profile, handleStatus) {
 function localPackageAccessMarkup(handleStatus) {
   return `
     <div data-library-package-access>
-      <dt>Package access</dt>
+      <dt>Save location</dt>
       <dd>
         <span data-library-package-access-label>${escapeHtml(handleStatus.label)}</span>
-        ${handleStatus.canForget ? '<br><button class="library-handle-forget" type="button" data-forget-library-handle="current">Forget local handle</button>' : ''}
+        ${handleStatus.canForget ? '<br><button class="library-handle-forget" type="button" data-forget-library-handle="current">Forget save location</button>' : ''}
       </dd>
     </div>
   `;
@@ -2034,47 +2025,26 @@ async function fileStartsWithPdfMagic(file) {
 
 function requestLibrarySave() {
   if (librarySavePromise) return librarySavePromise;
-  if (saveLibraryBtn) saveLibraryBtn.disabled = true;
+  if (saveLibraryBtn) {
+    saveLibraryBtn.disabled = true;
+    saveLibraryBtn.textContent = 'Saving…';
+  }
   const pending = saveCurrentLibrary().finally(() => {
-    if (librarySavePromise !== pending) return;
     librarySavePromise = null;
-    if (saveLibraryBtn) saveLibraryBtn.disabled = false;
+    if (saveLibraryBtn) {
+      saveLibraryBtn.disabled = false;
+      saveLibraryBtn.textContent = 'Save library';
+    }
   });
   librarySavePromise = pending;
   return pending;
 }
 
 async function saveCurrentLibrary() {
-  let library = await storage.getCurrentLibraryContext?.();
-  const createdLibraryForSave = !library;
-  if (!library) library = await storage.createCurrentLibraryFromDocuments?.();
-  documentsEl.innerHTML = '<p class="small">Saving library...</p>';
-  const filename = libraryFilenameForTitle(library.title || 'annotator-library');
-  const saved = await saveLibraryPackage(filename, library);
-  await loadDocuments();
-  if (saved?.cancelled) {
-    if (createdLibraryForSave) await storage.clearCurrentLibraryContext?.();
-    await loadDocuments();
-    return;
-  }
-  appendLibraryLog(librarySaveMessage(saved, filename, library));
-}
-
-async function saveLibraryPackage(filename, library) {
-  if (storageMode === 'indexeddb' && (canUseDirectoryAccess() || canUseFileSystemAccess())) {
-    let saved = null;
-    try {
-      saved = await saveLibraryWithLocalAccess(filename, library);
-    } catch (error) {
-      appendLibraryLog(`Library save picker failed (${error.message}). Downloading a copy...`, true);
-    }
-    if (saved?.cancelled) return saved;
-    if (saved?.handle) await rememberCurrentLibraryHandle(saved.handle);
-    if (saved?.name) return saved;
-  }
-  const bytes = await storage.exportCurrentLibraryPackage();
-  downloadBytes(bytes, filename);
-  return { downloaded: true, name: filename };
+  const result = await savePackage({ storage, showDialog: showAppDialog });
+  const notice = packageSaveNotice(result);
+  appendLibraryLog(`${notice.title}. ${notice.body}`, Boolean(result.warning));
+  if (!result.cancelled) await loadDocuments({ showLoading: false }).catch(showError);
 }
 
 async function rememberDocumentHandle(docId, handle) {
@@ -2094,60 +2064,6 @@ async function rememberCurrentLibraryHandle(handle) {
   } catch (error) {
     appendLibraryLog(`Imported, but the library folder handle could not be remembered (${error.message}). Save will ask again.`, true);
     return false;
-  }
-}
-
-async function saveLibraryWithLocalAccess(filename, library = null) {
-  const existingHandle = library?.fileHandle || null;
-  const folderName = libraryFolderNameForTitle(library?.title || filename.replace(/\.annotator-library\.zip$/i, ''));
-  if (existingHandle) {
-    try {
-      if (existingHandle.kind === 'directory') {
-        const files = await storage.exportCurrentLibraryFolderFiles();
-        await writeFilesToDirectoryHandle(existingHandle, files, { trustedExistingPackage: true });
-        return { name: existingHandle.name || folderName, handle: existingHandle, folder: true };
-      }
-      const bytes = await storage.exportCurrentLibraryPackage();
-      await writeBytesToFileHandle(existingHandle, bytes);
-      return { name: existingHandle.name || filename, handle: existingHandle };
-    } catch {
-      // Fall through to a fresh save location if the remembered handle is stale.
-    }
-  }
-  if (canUseDirectoryAccess()) {
-    try {
-      appendLibraryLog(`Choose or create the package folder "${folderName}". Do not choose its parent folder.`);
-      const handle = await pickAnnotatorPackageDirectory('annotator-library-save');
-      if (!handle) return null;
-      const files = await storage.exportCurrentLibraryFolderFiles();
-      await writeFilesToDirectoryHandle(handle, files);
-      return { name: handle.name || folderName, handle, folder: true };
-    } catch (error) {
-      if (error.name === 'AbortError') return { cancelled: true };
-      appendLibraryLog(`Folder save failed (${error.message}). Choose a zip save location...`, true);
-    }
-  }
-  const bytes = await storage.exportCurrentLibraryPackage();
-  return saveBytesWithFileSystemAccess(bytes, filename, null);
-}
-
-async function saveBytesWithFileSystemAccess(bytes, filename, existingHandle = null) {
-  if (existingHandle) {
-    try {
-      await writeBytesToFileHandle(existingHandle, bytes);
-      return { name: existingHandle.name || filename, handle: existingHandle };
-    } catch {
-      // Fall through to a fresh save picker if the remembered handle is stale.
-    }
-  }
-  try {
-    const handle = await pickAnnotatorBundleSaveHandle(filename);
-    if (!handle) return null;
-    await writeBytesToFileHandle(handle, bytes);
-    return { name: handle.name || filename, handle };
-  } catch (error) {
-    if (error.name === 'AbortError') return { cancelled: true };
-    throw error;
   }
 }
 
@@ -2329,42 +2245,23 @@ function renderLibraryActivityLog() {
   container.scrollTop = container.scrollHeight;
 }
 
-function librarySaveMessage(saved, filename, library) {
-  if (saved?.downloaded) return successMessage('Save', `Downloaded ${filename}.`);
-  const name = saved?.name || filename;
-  const reminder = folderNameReminder(saved, library);
-  const detail = reminder ? `Saved to ${name}. ${reminder}` : `Saved to ${name}.`;
-  return successMessage('Save', detail);
-}
-
 function successMessage(action, detail) {
   return `${action} success: ${detail}`;
 }
 
-function folderNameReminder(saved, library) {
-  const expectedName = libraryFolderNameForTitle(library?.title || 'annotator-library');
-  if (!saved?.folder || !saved?.name || saved.name === expectedName) return '';
-  return 'Folder name is unchanged because the browser cannot rename the selected local folder automatically.';
-}
-
 async function currentLibraryHandleStatus(library) {
-  if (!library?.fileHandle && !library?.fileHandleName) {
-    return { label: 'No remembered local package handle', canForget: false };
-  }
-  const { handleType, name } = libraryHandleDescription(library);
+  if (!library?.fileHandle) return initialLibraryHandleStatus(library);
+  const location = libraryHandleDescription(library);
   const permission = await queryFileHandlePermissionState(library.fileHandle, 'readwrite');
-  if (permission === 'granted') return { label: `Remembered ${handleType}: ${name}`, canForget: true };
-  if (permission === 'prompt') return { label: `Remembered ${handleType}: ${name}; permission will be requested on save`, canForget: true };
-  if (permission === 'denied') return { label: `Remembered ${handleType}: ${name}; permission denied`, canForget: true };
-  return { label: `Remembered ${handleType}: ${name}`, canForget: true };
+  if (permission === 'granted') return { label: location, canForget: true };
+  if (permission === 'prompt') return { label: `${location}. Allow access on your next save.`, canForget: true };
+  if (permission === 'denied') return { label: `${location}. Access denied. Choose another location when saving.`, canForget: true };
+  return unavailableLibraryHandleStatus(library);
 }
 
 function libraryHandleDescription(library) {
-  const handleType = library?.fileHandle?.kind === 'directory' ? 'folder'
-    : library?.fileHandle?.kind === 'file' ? 'zip file'
-      : 'package handle';
-  const name = library?.fileHandleName || library?.fileHandle?.name || 'remembered package';
-  return { handleType, name };
+  const handleType = library.fileHandle.kind === 'directory' ? 'Folder' : 'ZIP file';
+  return `${handleType} “${library.fileHandle.name || library.fileHandleName}”`;
 }
 
 async function documentNoteStats(doc) {

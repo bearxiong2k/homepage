@@ -65,8 +65,12 @@ export function createNavigatorScrollSync({
   let expectedSource = null;
   let navigatorInput = false;
   let destroyed = false;
+  let linked = true;
+  let renderedDocument;
+  let renderedView;
+  const detachedOffsets = new Map();
 
-  const enabled = () => !destroyed && doc.visibilityState !== 'hidden' && isEnabled();
+  const enabled = () => linked && !destroyed && doc.visibilityState !== 'hidden' && isEnabled();
   const schedule = (direction) => {
     if (!enabled()) return;
     pending = direction;
@@ -152,6 +156,7 @@ export function createNavigatorScrollSync({
   }
 
   function onNavigatorInput(event) {
+    if (!enabled()) return;
     if (event.type === 'pointerdown' && event.target !== scroller) return;
     if (event.type === 'keydown' && (event.target !== scroller
       || !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key))) return;
@@ -168,6 +173,7 @@ export function createNavigatorScrollSync({
 
   function invalidate() {
     dirty = true;
+    if (!linked) return;
     expectedNavigator = scroller.scrollTop;
     if (pending !== 'navigator') schedule('source');
   }
@@ -176,6 +182,7 @@ export function createNavigatorScrollSync({
     ? new view.ResizeObserver(invalidate)
     : null;
   function observeRows() {
+    if (!linked || destroyed) return;
     resizeObserver?.disconnect();
     resizeObserver?.observe(scroller);
     scroller.querySelectorAll('.note-card').forEach((row) => resizeObserver?.observe(row));
@@ -209,7 +216,32 @@ export function createNavigatorScrollSync({
     else invalidate();
   }
 
+  function setLinked(value) {
+    const next = Boolean(value);
+    if (destroyed || linked === next) return;
+    suspend();
+    linked = next;
+    detachedOffsets.clear();
+    // Rebuild against current geometry and follow the source, never the old list offset.
+    if (linked) observeRows();
+    else resizeObserver?.disconnect();
+  }
+
+  // Both tabs reuse one scroller. Remember their independent positions before
+  // replacing rows, including when split-window state refreshes in the background.
+  function beforeListRender(docId, viewName) {
+    if (docId !== renderedDocument) detachedOffsets.clear();
+    else if (!linked) detachedOffsets.set(renderedView, scroller.scrollTop);
+    renderedDocument = docId;
+    renderedView = viewName;
+    if (linked) return;
+    const top = detachedOffsets.get(viewName) ?? 0;
+    return () => { scroller.scrollTop = top; };
+  }
+
   return {
+    setLinked,
+    beforeListRender,
     invalidate,
     syncFromSource,
     sourceInput,

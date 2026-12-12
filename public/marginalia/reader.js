@@ -1,21 +1,14 @@
 import { buildTextTargetSelectors, normalizePdfRectFromPoints, resolveTextOffsets } from './target-resolution.js';
 import { createStorageAdapter } from './storage-adapter.js';
-import { bundleFilenameForDocument, downloadBytes } from './bundle.js';
-import { isAnnotatorLibraryFilename, libraryFilenameForTitle } from './library-package.js';
+import { packageSaveNotice, savePackage } from './package-save.js';
+import { isAnnotatorLibraryFilename } from './library-package.js';
 import {
   canUseDirectoryAccess,
   canUseFileSystemAccess,
   pickAnnotatorBundleFile,
-  pickAnnotatorBundleSaveHandle,
   pickAnnotatorPackageDirectory,
-  readParsedPackageFromDirectoryHandle,
-  writeBytesToFileHandle,
-  writeFilesToDirectoryHandle
+  readParsedPackageFromDirectoryHandle
 } from './file-access.js';
-import {
-  bundleFolderNameForDocument,
-  libraryFolderNameForTitle
-} from './folder-package.js';
 import { decodeInkForRuntime, encodeInkForStorage } from './ink-codec.js';
 import {
   buildInkEraserStrokeIndex,
@@ -131,6 +124,7 @@ const state = {
   annotationBlockSaveQueues: new Map(),
   annotationBlockSaveRevisions: new Map(),
   navigatorView: 'notes',
+  detachedNoteScrollTop: null,
   navigatorScrollSync: null,
   noteNavigatorExpandAll: false,
   expandedNavigatorNoteIds: new Set(),
@@ -182,6 +176,7 @@ const state = {
   tooltipTimer: null,
   tooltip: null,
   tooltipTarget: null,
+  pendingTextSaves: new Set(),
   saveToastTimer: 0,
   saveInProgress: false,
   restoringScroll: false,
@@ -239,6 +234,7 @@ const els = {
   redoBtn: document.querySelector('#redoBtn'),
   clipToolBtn: document.querySelector('#clipToolBtn'),
   splitNotesBtn: document.querySelector('#splitNotesBtn'),
+  scrollSyncBtn: document.querySelector('#scrollSyncBtn'),
   quickMarkStack: document.querySelector('#quickMarkStack'),
   sourceNavigatorToggleBtn: document.querySelector('#sourceNavigatorToggleBtn'),
   sourceNavigatorPanel: document.querySelector('#sourceNavigatorPanel'),
@@ -330,7 +326,7 @@ const READER_POSITION_PRECISE_CAPTURE_DELAY_MS = 160;
 const QUICK_MARK_SCROLL_SYNC_INTERVAL_MS = 120;
 const HIGHLIGHT_OVERVIEW_MARKER_HEIGHT = 2;
 const HIGHLIGHT_OVERVIEW_OVERLAY_SCROLLBAR_INSET = 9;
-const SAVE_SUCCESS_VISIBLE_MS = 3600;
+const SAVE_NOTICE_VISIBLE_MS = 3600;
 const INK_CANVAS_HEIGHT = { min: 96, default: 420, max: 1800, padding: 18 };
 const NOTES_PANEL_WIDTH = { min: 260, default: 360 };
 const NOTES_TAB_TOP = { min: 8, default: 10 };
@@ -415,6 +411,7 @@ function bindChromeEvents() {
   els.insertSourceBookmarkBtn?.addEventListener('click', insertSelectedSourceBookmark);
   els.sourceBookmarkList?.addEventListener('click', handleSourceBookmarkListClick);
   els.splitNotesBtn?.addEventListener('click', () => toggleSplitNotesWindow().catch((error) => setStatus(error.message, true)));
+  els.scrollSyncBtn.addEventListener('click', toggleReaderScrollSync);
   els.htmlSourceToolbarToggleBtn?.addEventListener('click', toggleHtmlSourceToolbar);
   els.htmlSourceZoomOutBtn?.addEventListener('click', () => stepHtmlSourceZoom(-1));
   els.htmlSourceZoomInBtn?.addEventListener('click', () => stepHtmlSourceZoom(1));
@@ -910,191 +907,53 @@ function annotationHasUserContent(annotation) {
 }
 
 async function exportCurrentBundle() {
-  if (state.saveInProgress) return;
+  if (state.saveInProgress || state.appDialog) return;
+  if (!state.docId) {
+    setSaveNotice('Open a source before saving.', { title: 'Save unavailable', state: 'error' });
+    return;
+  }
   state.saveInProgress = true;
   syncBundleControls();
+  hideSaveToast();
   try {
-    await performCurrentBundleSave();
+    const docId = state.docId;
+    await flushReaderPackageEdits();
+    if (state.docId !== docId) return;
+    const doc = state.documents.find((item) => item.id === docId) || state.currentDocument;
+    if (!doc || doc.id !== docId) throw new Error('Wait for the source to finish opening, then save again.');
+    const result = await savePackage({
+      storage,
+      doc,
+      showDialog(options) {
+        hideSaveToast();
+        return showAppDialog(options);
+      },
+      progress: setSaveProgress
+    });
+    const notice = packageSaveNotice(result);
+    setSaveNotice(notice.body, { title: notice.title, state: notice.state, autoHide: !result.warning });
   } finally {
     state.saveInProgress = false;
     syncBundleControls();
   }
 }
 
-async function performCurrentBundleSave() {
-  if (!state.docId) {
-    setSaveNotice('No source is open.', { title: 'Save unavailable', state: 'error', autoHide: false });
-    return;
-  }
-  await flushQuickMarkSave();
-  await flushSourceBookmarkSave();
-  await flushAllPendingAnnotationBlockSaves();
-  setSaveProgress('Preparing save...');
-  const doc = state.documents.find((item) => item.id === state.docId) || await storage.getDocument(state.docId);
-  const library = await storage.getCurrentLibraryContext?.();
-  if (library) {
-    setSaveProgress(`Saving library "${library.title || 'Annotator library'}"...`);
-    const filename = libraryFilenameForTitle(library.title || 'annotator-library');
-    const saved = await saveCurrentLibraryPackage(filename, library.title || filename, library);
-    if (saved?.cancelled) setSaveCancelled('Save cancelled.');
-    return;
-  }
-  const filename = bundleFilenameForDocument(doc);
-  const currentHandle = await storage.getDocumentFileHandle?.(state.docId);
-  if (!currentHandle) {
-    setSaveProgress('Choose a save format.');
-    const saveMode = await showAppDialog({
-      title: 'Save current source',
-      body: 'Choose whether to save this source as one portable bundle or save all browser-local sources as a new local library package.',
-      actions: [
-        { value: 'bundle', label: 'Single bundle', className: 'primary' },
-        { value: 'library', label: 'New library package' },
-        { value: 'cancel', label: 'Cancel' }
-      ],
-      cancelValue: 'cancel'
-    });
-    if (saveMode === 'cancel') {
-      setSaveCancelled('Save cancelled.');
-      return;
-    }
-    if (saveMode === 'library') {
-      const context = await storage.createCurrentLibraryFromDocuments?.(state.docId);
-      const libraryName = libraryFilenameForTitle(context?.title || 'annotator-library');
-      setSaveProgress(`Saving library "${context?.title || 'Annotator library'}"...`);
-      const saved = await saveNewLibraryPackage(libraryName);
-      if (saved?.cancelled) {
-        await storage.clearCurrentLibraryContext?.();
-        setSaveCancelled('Save cancelled.');
-        return;
-      }
-      if (saved?.handle) await rememberCurrentLibraryHandle(saved.handle);
-      const message = saved?.name && !saved.downloaded
-        ? `Saved library "${context?.title || 'Annotator library'}" to ${saved.name}.`
-        : `Downloaded library "${libraryName}".`;
-      setSaveSuccess(message);
-      await loadDocuments();
-      return;
-    }
-  }
-  if (state.storageMode === 'indexeddb' && (canUseDirectoryAccess() || canUseFileSystemAccess())) {
-    let saved = null;
-    try {
-      setSaveProgress(`Saving "${doc?.title || state.docId}"...`);
-      saved = await saveBundleWithLocalAccess(filename, doc);
-    } catch (error) {
-      setSaveProgress(`File save picker failed (${error.message}). Downloading a copy...`);
-    }
-    if (saved?.cancelled) {
-      setSaveCancelled('Save cancelled.');
-      return;
-    }
-    if (saved?.name) {
-      setSaveSuccess(`Saved "${doc?.title || state.docId}" to ${saved.name}.`);
-      return;
-    }
-  }
-  setSaveProgress(`Downloading "${filename}"...`);
-  const bytes = await storage.exportDocumentBundle(state.docId);
-  downloadBytes(bytes, filename);
-  setSaveSuccess(`Downloaded "${doc?.title || state.docId}".`);
+function trackPendingTextSave(pending) {
+  state.pendingTextSaves.add(pending);
+  return pending.finally(() => state.pendingTextSaves.delete(pending));
 }
 
-async function saveBundleWithLocalAccess(filename, documentRecord = null) {
-  const existingHandle = await storage.getDocumentFileHandle?.(state.docId);
-  const doc = documentRecord || state.currentDocument || await storage.getDocument(state.docId);
-  const folderName = bundleFolderNameForDocument(doc || { id: state.docId });
-  if (existingHandle) {
-    try {
-      if (existingHandle.kind === 'directory') {
-        const files = await storage.exportDocumentBundleFolderFiles(state.docId);
-        await writeFilesToDirectoryHandle(existingHandle, files, { trustedExistingPackage: true });
-        return { name: existingHandle.name || folderName, handle: existingHandle, folder: true };
-      }
-      const bytes = await storage.exportDocumentBundle(state.docId);
-      await writeBytesToFileHandle(existingHandle, bytes);
-      return { name: existingHandle.name || filename };
-    } catch (error) {
-      await storage.clearDocumentFileHandle?.(state.docId);
-      setSaveProgress(`Current file could not be written (${error.message}). Choose a save location...`);
-    }
-  }
-  if (canUseDirectoryAccess()) {
-    try {
-      const saved = await savePackageFolder(
-        folderName,
-        'annotator-bundle-save',
-        () => storage.exportDocumentBundleFolderFiles(state.docId)
-      );
-      if (saved?.handle) await rememberDocumentHandle(state.docId, saved.handle);
-      return saved;
-    } catch (error) {
-      if (error.name === 'AbortError') {
-        setSaveCancelled('Save cancelled.');
-        return { cancelled: true };
-      }
-      setSaveProgress(`Folder save failed (${error.message}). Choose a zip save location...`);
-    }
-  }
-  try {
-    const handle = await pickAnnotatorBundleSaveHandle(filename);
-    if (!handle) return null;
-    const bytes = await storage.exportDocumentBundle(state.docId);
-    await writeBytesToFileHandle(handle, bytes);
-    await rememberDocumentHandle(state.docId, handle);
-    return { name: handle.name || filename };
-  } catch (error) {
-    if (error.name === 'AbortError') {
-      setSaveCancelled('Save cancelled.');
-      return { cancelled: true };
-    }
-    throw error;
-  }
-}
-
-async function saveCurrentLibraryPackage(filename, title, library = null) {
-  const currentLibrary = library || await storage.getCurrentLibraryContext?.();
-  if (state.storageMode === 'indexeddb' && (canUseDirectoryAccess() || canUseFileSystemAccess())) {
-    let saved = null;
-    try {
-      setSaveProgress(`Saving library "${title}"...`);
-      saved = await saveLibraryWithLocalAccess(filename, currentLibrary, 'Current library file could not be written');
-    } catch (error) {
-      setSaveProgress(`Library save picker failed (${error.message}). Downloading a copy...`);
-    }
-    if (saved?.cancelled) return saved;
-    if (saved?.handle) await rememberCurrentLibraryHandle(saved.handle);
-    if (saved?.name) {
-      const reminder = libraryFolderNameReminder(saved, currentLibrary);
-      setSaveSuccess(`Saved library "${title}" to ${saved.name}.${reminder ? ` ${reminder}` : ''}`);
-      return saved;
-    }
-  }
-  setSaveProgress(`Downloading "${filename}"...`);
-  const bytes = await storage.exportCurrentLibraryPackage();
-  downloadBytes(bytes, filename);
-  setSaveSuccess(`Downloaded library "${title}".`);
-  return { downloaded: true, name: filename };
-}
-
-async function saveNewLibraryPackage(filename) {
-  if (state.storageMode !== 'indexeddb' || (!canUseDirectoryAccess() && !canUseFileSystemAccess())) {
-    setSaveProgress(`Downloading "${filename}"...`);
-    const bytes = await storage.exportCurrentLibraryPackage();
-    downloadBytes(bytes, filename);
-    return { downloaded: true, name: filename };
-  }
-  try {
-    setSaveProgress('Choose a library save location...');
-    const saved = await saveLibraryWithLocalAccess(filename, null);
-    if (saved?.cancelled) return saved;
-    if (saved?.name) return saved;
-  } catch (error) {
-    setSaveProgress(`Library save picker failed (${error.message}). Downloading a copy...`);
-  }
-  setSaveProgress(`Downloading "${filename}"...`);
-  const bytes = await storage.exportCurrentLibraryPackage();
-  downloadBytes(bytes, filename);
-  return { downloaded: true, name: filename };
+async function flushReaderPackageEdits() {
+  // Ctrl/Cmd+S can arrive before the editor's normal blur commit.
+  const field = state.iframeLoaded ? getFrameDoc()?.activeElement : null;
+  if (field?.matches('.reader-side-note-title[contenteditable], .reader-side-note-body[contenteditable]')) field.blur();
+  if (document.activeElement?.matches('.note-card-title[contenteditable]')) document.activeElement.blur();
+  await Promise.all([
+    ...state.pendingTextSaves,
+    flushQuickMarkSave(),
+    flushSourceBookmarkSave(),
+    flushAllPendingAnnotationBlockSaves()
+  ]);
 }
 
 async function rememberDocumentHandle(docId, handle) {
@@ -1117,76 +976,12 @@ async function rememberCurrentLibraryHandle(handle) {
   }
 }
 
-async function saveLibraryWithLocalAccess(filename, library = null, retryPrefix = 'Current file could not be written') {
-  const existingHandle = library?.fileHandle || null;
-  const folderName = libraryFolderNameForTitle(library?.title || filename.replace(/\.annotator-library\.zip$/i, ''));
-  if (existingHandle) {
-    try {
-      if (existingHandle.kind === 'directory') {
-        const files = await storage.exportCurrentLibraryFolderFiles();
-        await writeFilesToDirectoryHandle(existingHandle, files, { trustedExistingPackage: true });
-        return { name: existingHandle.name || folderName, handle: existingHandle, folder: true };
-      }
-      const bytes = await storage.exportCurrentLibraryPackage();
-      await writeBytesToFileHandle(existingHandle, bytes);
-      return { name: existingHandle.name || filename, handle: existingHandle };
-    } catch (error) {
-      setSaveProgress(`${retryPrefix} (${error.message}). Choose a save location...`);
-    }
-  }
-  if (canUseDirectoryAccess()) {
-    try {
-      return await savePackageFolder(
-        folderName,
-        'annotator-library-save',
-        () => storage.exportCurrentLibraryFolderFiles()
-      );
-    } catch (error) {
-      if (error.name === 'AbortError') {
-        setSaveCancelled('Save cancelled.');
-        return { cancelled: true };
-      }
-      setSaveProgress(`Folder save failed (${error.message}). Choose a zip save location...`);
-    }
-  }
-  const bytes = await storage.exportCurrentLibraryPackage();
-  return saveBytesWithFileSystemAccess(bytes, filename, null, retryPrefix);
-}
-
-async function savePackageFolder(folderName, pickerId, createFiles) {
-  setSaveProgress(`Choose or create the package folder "${folderName}". Do not choose its parent folder.`);
-  const handle = await pickAnnotatorPackageDirectory(pickerId);
-  if (!handle) return null;
-  const files = await createFiles();
-  await writeFilesToDirectoryHandle(handle, files);
-  return { name: handle.name || folderName, handle, folder: true };
-}
-
-async function saveBytesWithFileSystemAccess(bytes, filename, existingHandle = null, retryPrefix = 'Current file could not be written') {
-  if (existingHandle) {
-    try {
-      await writeBytesToFileHandle(existingHandle, bytes);
-      return { name: existingHandle.name || filename, handle: existingHandle };
-    } catch (error) {
-      setSaveProgress(`${retryPrefix} (${error.message}). Choose a save location...`);
-    }
-  }
-  try {
-    const handle = await pickAnnotatorBundleSaveHandle(filename);
-    if (!handle) return null;
-    await writeBytesToFileHandle(handle, bytes);
-    return { name: handle.name || filename, handle };
-  } catch (error) {
-    if (error.name === 'AbortError') {
-      setSaveCancelled('Save cancelled.');
-      return { cancelled: true };
-    }
-    throw error;
-  }
-}
-
 function syncBundleControls() {
-  if (els.exportBundleBtn) els.exportBundleBtn.disabled = !state.docId || state.saveInProgress;
+  if (els.exportBundleBtn) {
+    els.exportBundleBtn.disabled = !state.docId || state.saveInProgress;
+    els.exportBundleBtn.title = state.saveInProgress ? 'Saving…' : 'Save source or library (Ctrl/⌘+S)';
+    els.exportBundleBtn.setAttribute('aria-label', els.exportBundleBtn.title);
+  }
   if (els.importBundleBtn) {
     els.importBundleBtn.title = state.storageMode === 'indexeddb'
       ? 'Import source HTML/PDF, .annotator.zip, or .annotator-library.zip'
@@ -1221,6 +1016,8 @@ async function loadDocument(docId) {
     await flushReaderScrollPosition();
   }
   state.docId = docId;
+  state.detachedNoteScrollTop = null;
+  syncReaderScrollControl();
   const currentDocument = state.documents.find((item) => item.id === docId) || await storage.getDocument(docId);
   state.currentDocument = currentDocument;
   syncReaderWindowTitle(currentDocument).catch(() => {});
@@ -2090,6 +1887,9 @@ function materializeNearbyPdfSideNotes(doc, options) {
   const scrollHeight = readerDocumentScrollHeight(doc);
   const view = doc.defaultView;
   const preloadMargin = pdfSideNoteViewportMargin(view);
+  const noteViewport = state.detachedNoteScrollTop == null
+    ? view
+    : { scrollY: state.detachedNoteScrollTop, innerHeight: view.innerHeight };
   const noteWidth = Math.max(220, Number(metrics.noteLayerWidth) || 320);
   let materialized = 0;
 
@@ -2107,7 +1907,7 @@ function materializeNearbyPdfSideNotes(doc, options) {
       ? Math.max(cached.height, estimatedHeight)
       : estimatedHeight;
     setCachedPdfSideNoteSpan(doc, entry.annotation.id, { top, height, collapsed });
-    if (!documentSpanNearViewport(top, height, view, preloadMargin)) return;
+    if (!documentSpanNearViewport(top, height, noteViewport, preloadMargin)) return;
     attachMarker(doc, entry.annotation, { detachedTop: top });
     if (doc.querySelector(`.reader-side-note[data-annotation-id="${cssEscape(entry.annotation.id)}"]`)) {
       materialized += 1;
@@ -2600,7 +2400,7 @@ function handleSaveBundleHotkey(event) {
   if (event.key?.toLowerCase?.() !== 's') return false;
   event.preventDefault();
   event.stopPropagation();
-  exportCurrentBundle().catch((error) => setStatus(error.message, true));
+  if (!event.repeat) exportCurrentBundle().catch(setSaveFailure);
   return true;
 }
 
@@ -2780,7 +2580,7 @@ function onFrameClick(event) {
     activateAnnotation(annotationId, false);
     return;
   }
-  if (event.target?.classList?.contains('reader-side-note-layer')) {
+  if (event.target?.matches?.('.reader-side-note-layer, .reader-side-note-scroll')) {
     if (state.focusModeAnnotationId) return;
     clearFrameSelection(frameDoc);
     clearActiveAnnotation();
@@ -2910,7 +2710,7 @@ function onFrameDoubleClick(event) {
 }
 
 function isSideNoteBlankAreaEvent(event) {
-  if (event.target?.classList?.contains('reader-side-note-layer')) return true;
+  if (event.target?.matches?.('.reader-side-note-layer, .reader-side-note-scroll')) return true;
   if (event.target?.closest?.('.reader-side-note, .reader-layout-resizer, .reader-jump-note-button')) return false;
   const layer = event.currentTarget?.querySelector?.('.reader-side-note-layer')
     || getFrameDoc()?.querySelector?.('.reader-side-note-layer');
@@ -3241,6 +3041,7 @@ function handleSplitNotesMessage(envelope) {
     return;
   }
   if (type === 'notes-scroll') {
+    if (state.detachedNoteScrollTop != null) return;
     applySplitNotesScroll(payload.scrollY, envelope.sentAt);
     return;
   }
@@ -3291,7 +3092,7 @@ function handleSplitNotesMessage(envelope) {
     return;
   }
   if (type === 'save-note-text') {
-    saveSplitNoteText(payload).catch((error) => setStatus(error.message, true));
+    trackPendingTextSave(saveSplitNoteText(payload)).catch((error) => setStatus(error.message, true));
     return;
   }
   if (type === 'append-ink-stroke') {
@@ -3332,6 +3133,9 @@ function handleSplitNotesMessage(envelope) {
     return;
   }
   if (type === 'close-notes') {
+    if (state.detachedNoteScrollTop != null && Number.isFinite(payload.scrollY)) {
+      state.detachedNoteScrollTop = payload.scrollY;
+    }
     closeSplitNotesSession({ notify: false });
   }
 }
@@ -3422,7 +3226,7 @@ function scheduleSplitNotesStateBroadcast(doc = state.iframeLoaded ? getFrameDoc
 }
 
 function broadcastSplitSourceScroll(doc = getFrameDoc()) {
-  if (!state.splitNotesActive || !state.splitChannel || !doc?.defaultView) return;
+  if (!state.splitNotesActive || !state.splitChannel || !doc?.defaultView || state.detachedNoteScrollTop != null) return;
   const y = Math.max(0, doc.defaultView.scrollY || 0);
   if (consumeSplitRemoteScrollEcho(y)) return;
   cancelSplitRemoteScrollFollower();
@@ -3434,7 +3238,7 @@ function broadcastSplitSourceScroll(doc = getFrameDoc()) {
   state.splitScrollRaf = frameView.requestAnimationFrame(() => {
     state.splitScrollRaf = 0;
     state.splitScrollRafView = null;
-    if (!state.splitNotesActive || !state.splitChannel || !doc?.defaultView) return;
+    if (!state.splitNotesActive || !state.splitChannel || !doc?.defaultView || state.detachedNoteScrollTop != null) return;
     const currentScrollY = Number(doc.defaultView.scrollY);
     const scrollY = Math.max(0, Number.isFinite(currentScrollY) ? currentScrollY : state.splitPendingScrollY || 0);
     state.splitPendingScrollY = scrollY;
@@ -3597,6 +3401,7 @@ function buildSplitNotesSourceState(doc = state.iframeLoaded ? getFrameDoc() : n
       singleBlockTextHighlights: compatibilityFeatureEnabled('singleBlockTextHighlights')
     },
     scrollY: Math.max(0, view?.scrollY || 0),
+    detachedNoteScrollTop: state.detachedNoteScrollTop,
     scrollHeight,
     viewportHeight: Math.max(0, view?.innerHeight || 0),
     inkTool: state.inkTool,
@@ -5844,7 +5649,7 @@ async function attachSideNoteRelocation(annotationId) {
   const doc = getFrameDoc();
   const documentY = sideNoteRelocationDocumentTop(
     relocation,
-    doc.defaultView.scrollY,
+    state.detachedNoteScrollTop ?? doc.defaultView.scrollY,
     doc.defaultView.innerHeight
   );
   relocation.committing = true;
@@ -6285,7 +6090,7 @@ function attachMarker(doc, annotation, options) {
   });
   note.append(card);
   syncSideNoteRelocationUi(note, annotation.id);
-  layer.append(note);
+  layer.firstElementChild.append(note);
 }
 
 function createSideNoteTextBlock(doc, annotation, block, index) {
@@ -6396,7 +6201,7 @@ function restorePendingNoteMarkdownRenderAnchor(body, annotationId, blockId, doc
     const aligned = alignNoteMarkdownRenderedAnchor(
       body,
       pending.anchor,
-      note?.classList.contains('is-pinned') ? note : null
+      note?.classList.contains('is-pinned') ? note : note?.closest('.reader-side-note-scroll.is-detached')
     );
     if (state.pendingNoteMarkdownRenderAnchors.get(key) === pending) {
       state.pendingNoteMarkdownRenderAnchors.delete(key);
@@ -6846,7 +6651,9 @@ function injectReaderStyles(doc) {
     .clip-color-3 { --clip-color: #ffc2c7; --clip-image: url("${cssString(QUICK_MARK_ASSET_URLS[3])}"); }
     .clip-color-4 { --clip-color: #d8c6ff; --clip-image: url("${cssString(QUICK_MARK_ASSET_URLS[4])}"); }
     .reader-side-note-layer { position: absolute; top: 0; bottom: 0; z-index: 18; width: var(--reader-side-note-layer-width); min-height: 100%; border-left: 1px solid rgba(216, 199, 168, .66); background: rgba(248, 246, 240, .96); pointer-events: auto; }
-    .reader-side-note-layer:empty { pointer-events: none; }
+    .reader-side-note-scroll { display: contents; }
+    .reader-side-note-scroll.is-detached { display: block; position: fixed; top: 0; bottom: 0; right: 0; width: var(--reader-side-note-layer-width); overflow: hidden auto; overscroll-behavior: contain; overflow-anchor: none; background: #f8f6f0; }
+    .reader-side-note-scroll.is-detached::after { content: ""; display: block; height: var(--reader-note-scroll-height); pointer-events: none; }
     .reader-side-note { position: absolute; width: 100%; pointer-events: auto; }
     .reader-side-note.is-pinned { position: fixed !important; top: 0 !important; right: 0 !important; bottom: 0 !important; left: var(--reader-text-note-edge) !important; z-index: 92 !important; width: auto; min-width: 220px; overflow: auto; overscroll-behavior: none; }
     .reader-side-note-card { position: relative; border-left: 2px solid #d8c7a8; padding: 0 0 0 .58rem; color: #151515; background: transparent; font-family: Georgia, 'Times New Roman', serif; font-size: 1.03rem; line-height: 1.45; cursor: text; overflow: visible; }
@@ -7264,7 +7071,7 @@ function restoreFocusViewportAnchors(doc, annotation) {
     doc.defaultView.scrollBy(0, scrollDelta);
   }
   if (Number.isFinite(state.focusModeNoteViewportTop)) {
-    state.focusModeNoteTop = doc.defaultView.scrollY + state.focusModeNoteViewportTop;
+    state.focusModeNoteTop = (state.detachedNoteScrollTop ?? doc.defaultView.scrollY) + state.focusModeNoteViewportTop;
   }
 }
 
@@ -7490,11 +7297,60 @@ function unwrapElement(element) {
   parent.normalize();
 }
 
+function syncReaderScrollControl() {
+  const linked = state.detachedNoteScrollTop == null;
+  state.navigatorScrollSync?.setLinked(linked);
+  const button = els.scrollSyncBtn;
+  button.setAttribute('aria-pressed', String(linked));
+  button.classList.toggle('is-active', !linked);
+  button.dataset.readerTooltip = linked ? 'Scroll source, notes and navigator independently' : 'Sync notes and navigator to the current source position';
+}
+
+function toggleReaderScrollSync() {
+  if (!state.iframeLoaded) return;
+  const doc = getFrameDoc();
+  const linked = state.detachedNoteScrollTop != null;
+  state.detachedNoteScrollTop = linked ? null : doc.defaultView.scrollY;
+  syncReaderScrollControl();
+  if (state.splitNotesActive) {
+    cancelSplitRemoteScrollFollower();
+    clearSplitRemoteScrollTarget();
+    state.splitChannel?.post('scroll-sync', { linked, scrollY: doc.defaultView.scrollY });
+  } else {
+    const scroller = doc.querySelector('.reader-side-note-scroll');
+    if (scroller) {
+      scroller.classList.toggle('is-detached', !linked);
+      scroller.tabIndex = linked ? -1 : 0;
+    }
+    materializeNearbyPdfSideNotes(doc, { deferLayout: true });
+    layoutSideNotes(doc);
+    syncJumpToNoteButton(doc);
+  }
+  setStatus(linked ? 'Notes and navigator follow the source.' : 'Source, notes and navigator scroll independently.');
+}
+
 function getSideNoteLayer(doc) {
   let layer = doc.querySelector('.reader-side-note-layer');
   if (!layer) {
     layer = doc.createElement('div');
     layer.className = 'reader-side-note-layer';
+    // Keep the outer layer in document coordinates so toggling cannot change
+    // the source's scroll range, even when a long note extends past its end.
+    const scroller = doc.createElement('div');
+    scroller.className = 'reader-side-note-scroll';
+    scroller.setAttribute('role', 'region');
+    scroller.setAttribute('aria-label', 'Side notes');
+    if (state.detachedNoteScrollTop != null) {
+      scroller.classList.add('is-detached');
+      scroller.tabIndex = 0;
+    }
+    scroller.addEventListener('scroll', () => {
+      if (state.detachedNoteScrollTop == null || !scroller.isConnected) return;
+      state.detachedNoteScrollTop = scroller.scrollTop;
+      if (state.sideNoteRelocation) requestSideNoteLayout(doc);
+      scheduleFrameScrollWork(doc);
+    }, { passive: true });
+    layer.append(scroller);
     (doc.getElementById('pdfSideNoteViewport') || doc.body).append(layer);
   }
   positionSideNoteLayer(doc, layer);
@@ -7521,11 +7377,18 @@ function updateSideNoteLayerHeight(doc, layer, notes) {
     Math.max(doc.defaultView.innerHeight, sourceHeight)
   );
   layer.style.height = `${Math.ceil(height)}px`;
+  if (state.detachedNoteScrollTop != null) {
+    const scroller = layer.firstElementChild;
+    scroller.style.setProperty('--reader-note-scroll-height', layer.style.height);
+    if (scroller.scrollTop !== state.detachedNoteScrollTop) scroller.scrollTop = state.detachedNoteScrollTop;
+    state.detachedNoteScrollTop = scroller.scrollTop;
+  }
 }
 
 function updateResponsiveReaderLayout(doc, options = {}) {
   const metrics = layoutMetrics(doc);
   const sideNotesVisible = sideNotesVisibleForMetrics(metrics);
+  els.scrollSyncBtn.hidden = !state.iframeLoaded || (state.readingMode && !state.splitNotesActive);
   const noteLayerWidth = `${Math.round(metrics.noteLayerWidth)}px`;
   const previousNoteLayerWidth = doc.documentElement.style.getPropertyValue('--reader-side-note-layer-width');
   const previousNotesHidden = doc.body.classList.contains('reader-notes-hidden');
@@ -8162,36 +8025,23 @@ function normalizeNotesTabTop(value) {
   return clampNumber(value, NOTES_TAB_TOP.min, max, Math.min(NOTES_TAB_TOP.default, max));
 }
 
-function normalizeSaveSuccessMessage(message) {
-  const text = String(message || 'Saved.').trim();
-  if (/^save success\b/i.test(text)) return text;
-  return `Save success: ${text}`;
-}
-
 function setSaveProgress(message) {
-  setSaveNotice(message, { title: 'Saving', state: 'processing', autoHide: false });
-}
-
-function setSaveSuccess(message) {
-  const successMessage = normalizeSaveSuccessMessage(message);
-  setSaveNotice(successMessage, { title: 'Save success', state: 'success', autoHide: true });
+  setSaveNotice(message, { title: 'Saving', state: 'processing' });
 }
 
 function setSaveFailure(error) {
-  const message = error?.message || String(error || 'Save failed.');
-  setSaveNotice(`Save failed: ${message}`, { title: 'Save failed', state: 'error', autoHide: false });
-}
-
-function setSaveCancelled(message = 'Save cancelled.') {
-  setSaveNotice(message, { title: 'Save cancelled', state: 'cancelled', autoHide: false });
+  const message = error?.message || 'Try saving again.';
+  setSaveNotice(message, { title: 'Save failed', state: 'error' });
 }
 
 function setSaveNotice(message, options = {}) {
   const text = String(message || 'Save status unavailable.').trim();
   const title = options.title || 'Save status';
   const noticeState = options.state || 'info';
-  setStatus(text, noticeState === 'error', { visibleNotice: false });
-  if (!els.saveToast || !els.saveToastBody || !els.saveToastTitle) return;
+  if (!els.saveToast || !els.saveToastBody || !els.saveToastTitle) {
+    setStatus(text, noticeState === 'error');
+    return;
+  }
   window.clearTimeout(state.saveToastTimer);
   state.saveToastTimer = 0;
   els.saveToastTitle.textContent = title;
@@ -8199,7 +8049,7 @@ function setSaveNotice(message, options = {}) {
   els.saveToast.dataset.saveState = noticeState;
   els.saveToast.hidden = false;
   if (options.autoHide) {
-    state.saveToastTimer = window.setTimeout(() => hideSaveToast(), SAVE_SUCCESS_VISIBLE_MS);
+    state.saveToastTimer = window.setTimeout(hideSaveToast, SAVE_NOTICE_VISIBLE_MS);
   }
 }
 
@@ -8750,7 +8600,7 @@ function sideNotePosition(doc, annotation) {
   if (annotation?.id === state.sideNoteRelocation?.annotationId) {
     const top = sideNoteRelocationDocumentTop(
       state.sideNoteRelocation,
-      doc.defaultView.scrollY,
+      state.detachedNoteScrollTop ?? doc.defaultView.scrollY,
       doc.defaultView.innerHeight
     );
     if (Number.isFinite(top)) return { top };
@@ -9348,7 +9198,7 @@ function toggleFocusMode(annotationId) {
     const doc = getFrameDoc();
     const anchor = annotationAnchorElement(doc, annotation);
     const noteTop = pinned ? null : currentSideNoteTop(annotationId) ?? sideNotePosition(doc, annotation)?.top ?? null;
-    const noteViewportTop = Number.isFinite(noteTop) ? noteTop - doc.defaultView.scrollY : null;
+    const noteViewportTop = Number.isFinite(noteTop) ? noteTop - (state.detachedNoteScrollTop ?? doc.defaultView.scrollY) : null;
     state.focusModeAnnotationId = annotationId;
     state.focusModeNoteTop = noteTop;
     state.focusModeAnchorTop = anchor ? doc.defaultView.scrollY + anchor.getBoundingClientRect().top : null;
@@ -9377,7 +9227,7 @@ function currentSideNoteTop(annotationId) {
   const doc = getFrameDoc();
   const note = doc.querySelector(`.reader-side-note[data-annotation-id="${cssEscape(annotationId)}"]`);
   if (!note) return null;
-  return doc.defaultView.scrollY + note.getBoundingClientRect().top;
+  return (state.detachedNoteScrollTop ?? doc.defaultView.scrollY) + note.getBoundingClientRect().top;
 }
 
 async function attachTargetToActiveAnnotation(target) {
@@ -9510,7 +9360,8 @@ async function createBlankSideNoteAt(event) {
     return;
   }
   const doc = getFrameDoc();
-  const documentY = doc.defaultView.scrollY + event.clientY;
+  const notePane = event.target?.closest?.('.reader-side-note-scroll.is-detached');
+  const documentY = (notePane?.scrollTop ?? doc.defaultView.scrollY) + event.clientY;
   const target = sideNoteAnchorTargetAtDocumentY(doc, documentY, event.clientX);
   if (!target) return;
   const payload = {
@@ -9529,6 +9380,19 @@ async function createBlankSideNoteAt(event) {
 }
 
 function sideNoteAnchorTargetAtDocumentY(doc, documentY, clientX = 0) {
+  // The independent note pane can point to a page with no live DOM.
+  if (state.currentDocument?.sourceType === 'pdf' && state.detachedNoteScrollTop != null) {
+    const detail = { documentY };
+    doc.dispatchEvent(new doc.defaultView.CustomEvent('reader-pdf-document-point-request', { detail }));
+    if (!detail.point) return null;
+    const { pageIndex, top, ratio } = detail.point;
+    const pageId = `pdf-page-${pageIndex + 1}`;
+    return {
+      type: 'pdf-page-point', pageId, anchorId: pageId, domPath: null,
+      pageIndex, pageLabel: String(pageIndex + 1), x: 1, y: Number(ratio.toFixed(6)), exact: '',
+      clientHint: { x: clientX, y: documentY - doc.defaultView.scrollY, documentY, anchorOffsetY: documentY - top }
+    };
+  }
   const block = nearestAnchorForDocumentY(doc, documentY);
   if (!block) return null;
   const anchorId = getAnchorId(block);
@@ -9742,11 +9606,11 @@ function beginInlineTextEdit(annotationId, note, focusField = 'body', pointerEve
       ? state.noteMarkdownRenderAnchors.get(field) || rememberMarkdownRenderAnchor()
       : null;
     cleanupMarkdownSelectionTracking();
-    window.setTimeout(() => {
+    const pending = new Promise((resolve) => window.setTimeout(resolve, 0)).then(() => {
       if (field === note.ownerDocument.activeElement) return;
-      finishInlineTextEdit(annotationId, note, { markdownRenderAnchor })
-        .catch((error) => setStatus(error.message, true));
-    }, 0);
+      return finishInlineTextEdit(annotationId, note, { markdownRenderAnchor });
+    });
+    trackPendingTextSave(pending).catch((error) => setStatus(error.message, true));
   };
   field.addEventListener('input', onInput);
   field.addEventListener('keydown', onKeyDown);
@@ -9883,6 +9747,7 @@ async function saveInlineNoteField(annotationId, update = {}) {
 }
 
 function renderNoteList(options = {}) {
+  const restoreDetachedScroll = state.navigatorScrollSync?.beforeListRender(state.docId, state.navigatorView);
   const scrollAnchor = captureNavigatorScrollAnchor(options.anchorAnnotationId, options.anchorTargetIndex);
   const focusSnapshot = captureNavigatorFocus();
   const doc = state.iframeLoaded ? getFrameDoc() : null;
@@ -9907,6 +9772,7 @@ function renderNoteList(options = {}) {
     for (const entry of highlights) {
       els.noteList.append(createNavigatorHighlightCard(entry));
     }
+    restoreDetachedScroll?.();
     restoreNavigatorScrollAnchor(scrollAnchor);
     restoreNavigatorFocus(focusSnapshot);
     return;
@@ -9924,6 +9790,7 @@ function renderNoteList(options = {}) {
   for (const annotation of notes) {
     els.noteList.append(createNavigatorNoteCard(annotation));
   }
+  restoreDetachedScroll?.();
   restoreNavigatorScrollAnchor(scrollAnchor);
   restoreNavigatorFocus(focusSnapshot);
   requestNavigatorInkPreviewRedraw();
@@ -10269,7 +10136,7 @@ function beginNavigatorTitleEdit(annotationId, titleElement, pointerEvent = null
   const onBlur = () => {
     titleElement.removeEventListener('keydown', onKeyDown);
     titleElement.removeEventListener('blur', onBlur);
-    finishNavigatorTitleEdit(annotationId, titleElement).catch((error) => setStatus(error.message, true));
+    trackPendingTextSave(finishNavigatorTitleEdit(annotationId, titleElement)).catch((error) => setStatus(error.message, true));
   };
   titleElement.addEventListener('keydown', onKeyDown);
   titleElement.addEventListener('blur', onBlur);
@@ -10773,7 +10640,14 @@ function getJumpToNoteButton(doc) {
     button.title = 'Back to selected note';
     button.hidden = true;
     button.addEventListener('click', () => {
-      if (state.activeAnnotationId) jumpToAnnotation(state.activeAnnotationId);
+      if (!state.activeAnnotationId) return;
+      const pane = doc.querySelector('.reader-side-note-scroll.is-detached');
+      if (!pane) {
+        jumpToAnnotation(state.activeAnnotationId);
+        return;
+      }
+      const top = currentSideNoteTop(state.activeAnnotationId) ?? cachedPdfSideNoteSpan(doc, state.activeAnnotationId)?.top;
+      if (Number.isFinite(top)) pane.scrollTop = Math.max(0, top - pane.clientHeight * NOTE_JUMP_VIEWPORT_OFFSET_RATIO);
     });
     doc.body.append(button);
     positionJumpToNoteButton(doc, button);
@@ -10803,6 +10677,11 @@ function syncJumpToNoteButton(doc = getFrameDoc()) {
 
 function detachedPdfSelectionJumpDirection(doc, annotation) {
   if (state.currentDocument?.sourceType !== 'pdf' || !annotation) return null;
+  if (state.detachedNoteScrollTop != null) {
+    const top = cachedPdfSideNoteSpan(doc, annotation.id)?.top;
+    if (!Number.isFinite(top)) return null;
+    return top < state.detachedNoteScrollTop ? 'above' : 'below';
+  }
   const pageNumber = annotationHasSideNote(annotation)
     ? sideNotePdfPageNumber(annotation)
     : annotationPrimaryPdfPageNumber(annotation);
@@ -12910,12 +12789,6 @@ function escapeAttr(value) {
 function capitalize(value) {
   const text = String(value || '');
   return text ? text[0].toUpperCase() + text.slice(1) : text;
-}
-
-function libraryFolderNameReminder(saved, library) {
-  const expectedName = libraryFolderNameForTitle(library?.title || 'annotator-library');
-  if (!saved?.folder || !saved?.name || saved.name === expectedName) return '';
-  return 'Folder name is unchanged because the browser cannot rename the selected local folder automatically.';
 }
 
 function setStatus(message, isError = false, options = {}) {
