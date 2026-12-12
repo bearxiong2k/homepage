@@ -45,22 +45,28 @@ export function interpolateNavigatorScroll(points, position, from = 'source') {
   return span > 0 ? start[to] + (end[to] - start[to]) * (value - start[from]) / span : start[to];
 }
 
-// Geometry is read only after invalidation. Ordinary scrolling does a binary
-// search over the cached map and writes at most once per animation frame.
+// Source anchors and row layout change independently as PDF pages load.
+// Ordinary scrolling needs only the current offset and a cached map.
 export function createNavigatorScrollSync({
   scroller,
-  getSourceState,
-  getAnchors,
+  getSourceTop,
+  getSourceGeometry,
   scrollSource,
   isEnabled,
   onNavigateStart = () => {}
 }) {
   const doc = scroller.ownerDocument;
   const view = doc.defaultView;
+  const reducedMotion = view.matchMedia?.('(prefers-reduced-motion: reduce)');
   let frame = 0;
   let pending = null;
-  let dirty = true;
+  let rows = null;
+  let viewportHeight = 0;
+  let navigatorMax = 0;
+  let sourceGeometry = null;
   let points = [];
+  let previousTarget = null;
+  let lastTarget = null;
   let expectedNavigator = null;
   let expectedSource = null;
   let navigatorInput = false;
@@ -77,31 +83,59 @@ export function createNavigatorScrollSync({
     if (!frame) frame = view.requestAnimationFrame(flush);
   };
 
-  function measure(source) {
-    const sourceAnchors = getAnchors();
-    const anchorsByKey = new Map((Array.isArray(sourceAnchors) ? sourceAnchors : [])
-      .filter((anchor) => Number.isFinite(anchor?.documentY))
-      .map((anchor) => [anchorKey(anchor), anchor.documentY]));
+  function measureRows() {
     const scrollerRect = scroller.getBoundingClientRect();
-    const scale = scroller.offsetHeight > 0 ? scrollerRect.height / scroller.offsetHeight : 1;
-    const anchors = [];
+    const scale = scrollerRect.height && scroller.offsetHeight ? scrollerRect.height / scroller.offsetHeight : 1;
+    const offset = scroller.scrollTop - scroller.clientTop;
+    viewportHeight = scroller.clientHeight;
+    navigatorMax = scroller.scrollHeight - viewportHeight;
+    rows = [];
     for (const row of scroller.querySelectorAll('.note-card[data-annotation-id]')) {
-      const documentY = anchorsByKey.get(anchorKey(row.dataset));
-      if (!Number.isFinite(documentY)) continue;
       const rect = (row.querySelector('.note-card-header') || row).getBoundingClientRect();
-      const top = (rect.top - scrollerRect.top) / (scale || 1) + scroller.scrollTop - scroller.clientTop;
-      const height = Math.min(rect.height / (scale || 1), scroller.clientHeight);
-      anchors.push({
-        source: documentY - source.clientHeight / 2,
-        navigator: top + height / 2 - scroller.clientHeight / 2
-      });
+      const top = (rect.top - scrollerRect.top) / scale + offset;
+      const navigator = top + (Math.min(rect.height / scale, viewportHeight) - viewportHeight) / 2;
+      rows.push({ key: anchorKey(row.dataset), navigator });
+    }
+  }
+
+  function rebuildMap(source) {
+    const positions = new Map();
+    for (const anchor of source.anchors) {
+      if (Number.isFinite(anchor.documentY)) positions.set(anchorKey(anchor), anchor.documentY);
+    }
+    const anchors = [];
+    for (const row of rows) {
+      const y = positions.get(row.key);
+      if (y != null) anchors.push({ source: y - source.clientHeight / 2, navigator: row.navigator });
     }
     points = buildNavigatorScrollMap({
       anchors,
       sourceMax: source.scrollHeight - source.clientHeight,
-      navigatorMax: scroller.scrollHeight - scroller.clientHeight
+      navigatorMax
     });
-    dirty = false;
+  }
+
+  function resetMotion() {
+    previousTarget = lastTarget = null;
+  }
+
+  // Average three frame targets. A steady stream trails by one frame and
+  // the final sample reaches its exact position in at most two more frames.
+  function follow(target, immediate) {
+    const current = scroller.scrollTop;
+    let next = target;
+    if (lastTarget != null && (target - lastTarget) * (lastTarget - current) < 0) resetMotion();
+    const jump = Math.abs(target - (lastTarget ?? current)) >= viewportHeight / 2;
+    const settled = previousTarget === target && lastTarget === target;
+    if (!immediate && !reducedMotion?.matches && !jump && !settled && Math.abs(target - current) > 1) {
+      next = (target + (lastTarget ?? current) + (previousTarget ?? current)) / 3;
+      previousTarget = lastTarget ?? current;
+      lastTarget = target;
+      schedule('settle');
+    } else resetMotion();
+    if (Math.abs(current - next) <= 0.1) return;
+    scroller.scrollTop = next;
+    expectedNavigator = scroller.scrollTop;
   }
 
   function flush() {
@@ -109,28 +143,30 @@ export function createNavigatorScrollSync({
     const direction = pending;
     pending = null;
     if (!direction || !enabled()) return;
-    const source = getSourceState();
-    if (!source || !scroller.clientHeight) return;
-    if (dirty) measure(source);
+    const remeasure = !rows;
+    if (remeasure || sourceGeometry) {
+      const geometry = sourceGeometry ?? getSourceGeometry();
+      if (!geometry || !scroller.clientHeight) return;
+      if (remeasure) measureRows();
+      rebuildMap(geometry);
+      sourceGeometry = null;
+    }
     if (direction === 'navigator') {
+      resetMotion();
       expectedSource = interpolateNavigatorScroll(points, scroller.scrollTop, 'navigator');
-      if (Math.abs(source.scrollTop - expectedSource) > 0.1) scrollSource(expectedSource);
+      if (Math.abs(getSourceTop() - expectedSource) > 0.1) scrollSource(expectedSource);
       else expectedSource = null;
       return;
     }
     // Keep a title's editor and selection stationary during background updates.
-    if (scroller.contains(doc.activeElement) && doc.activeElement?.isContentEditable) return;
-    const next = interpolateNavigatorScroll(points, source.scrollTop);
-    if (Math.abs(scroller.scrollTop - next) <= 0.1) return;
-    scroller.scrollTop = next;
-    expectedNavigator = scroller.scrollTop;
+    if (scroller.contains(doc.activeElement) && doc.activeElement?.isContentEditable) return resetMotion();
+    const target = direction === 'settle' ? lastTarget : interpolateNavigatorScroll(points, getSourceTop());
+    follow(target, remeasure);
   }
 
   function syncFromSource() {
     if (!enabled()) return;
-    const source = getSourceState();
-    if (!source) return;
-    if (expectedSource != null && Math.abs(source.scrollTop - expectedSource) <= SCROLL_EPSILON) {
+    if (expectedSource != null && Math.abs(getSourceTop() - expectedSource) <= SCROLL_EPSILON) {
       expectedSource = null;
       return;
     }
@@ -146,7 +182,7 @@ export function createNavigatorScrollSync({
 
   function onNavigatorScroll() {
     if (!enabled()) return;
-    if (!navigatorInput && (dirty || (expectedNavigator != null
+    if (!navigatorInput && (!rows || (expectedNavigator != null
       && Math.abs(scroller.scrollTop - expectedNavigator) <= SCROLL_EPSILON))) return;
     const claimedByInput = navigatorInput;
     navigatorInput = false;
@@ -164,7 +200,8 @@ export function createNavigatorScrollSync({
     expectedNavigator = null;
     onNavigateStart();
     // Cancel a queued follow before the browser applies this wheel/key/drag.
-    if (pending === 'source') pending = null;
+    resetMotion();
+    if (pending !== 'navigator') pending = null;
     if (event.type === 'keydown' && ['Home', 'End'].includes(event.key)) {
       event.preventDefault();
       scroller.scrollTop = event.key === 'Home' ? 0 : Math.max(0, scroller.scrollHeight - scroller.clientHeight);
@@ -172,9 +209,15 @@ export function createNavigatorScrollSync({
   }
 
   function invalidate() {
-    dirty = true;
+    rows = null;
     if (!linked) return;
     expectedNavigator = scroller.scrollTop;
+    if (pending !== 'navigator') schedule('source');
+  }
+
+  function updateSourceGeometry(geometry) {
+    if (!enabled()) return;
+    sourceGeometry = geometry;
     if (pending !== 'navigator') schedule('source');
   }
 
@@ -208,7 +251,9 @@ export function createNavigatorScrollSync({
     expectedSource = null;
     expectedNavigator = null;
     navigatorInput = false;
-    dirty = true;
+    resetMotion();
+    rows = null;
+    sourceGeometry = null;
   }
 
   function onVisibilityChange() {
@@ -243,6 +288,7 @@ export function createNavigatorScrollSync({
     setLinked,
     beforeListRender,
     invalidate,
+    updateSourceGeometry,
     syncFromSource,
     sourceInput,
     suspend,

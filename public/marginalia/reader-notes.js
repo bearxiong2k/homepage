@@ -247,7 +247,7 @@ function applySourceState(payload, sentAt = 0) {
     singleBlockTextHighlights: payload.features?.singleBlockTextHighlights !== false
   };
   if (initialState) state.sourceScrollY = Math.max(0, Number(payload.scrollY) || 0);
-  state.sourceScrollHeight = Math.max(splitNotesViewport().height, Number(payload.scrollHeight) || 0);
+  state.sourceScrollHeight = Math.max(0, Number(payload.scrollHeight) || 0);
   state.sourceViewportHeight = Math.max(0, Number(payload.viewportHeight) || 0);
   state.inkTool = payload.inkTool === 'eraser' ? 'eraser' : 'pen';
   state.inkColor = typeof payload.inkColor === 'string' ? payload.inkColor : state.inkColor;
@@ -1811,32 +1811,32 @@ function clearRemoteScrollTarget() {
 }
 
 function installNavigatorScrollSync() {
+  function takeNavigatorControl() {
+    cancelRemoteScrollFollower();
+    clearRemoteScrollTarget();
+    if (state.scrollRaf) cancelAnimationFrame(state.scrollRaf);
+    state.scrollRaf = 0;
+    state.lastLocalScrollSentAt = Date.now();
+  }
+
   state.navigatorScrollSync = createNavigatorScrollSync({
     scroller: els.noteList,
     isEnabled: () => state.hasSourceState && !els.rightPanel.classList.contains('is-collapsed'),
-    getSourceState: () => ({
-      scrollTop: state.sourceScrollY,
+    getSourceTop: () => state.sourceScrollY,
+    getSourceGeometry: () => ({
+      anchors: state.navigatorAnchors,
       scrollHeight: state.sourceScrollHeight,
       clientHeight: state.sourceViewportHeight
     }),
-    getAnchors: () => state.navigatorAnchors,
-    onNavigateStart: () => {
-      cancelRemoteScrollFollower();
-      clearRemoteScrollTarget();
-      state.lastLocalScrollSentAt = Date.now();
-    },
+    onNavigateStart: takeNavigatorControl,
     scrollSource: (scrollY) => {
-      cancelRemoteScrollFollower();
-      clearRemoteScrollTarget();
-      if (state.scrollRaf) cancelAnimationFrame(state.scrollRaf);
-      state.scrollRaf = 0;
-      state.lastLocalScrollSentAt = Date.now();
+      takeNavigatorControl();
       state.sourceScrollY = scrollY;
       state.pendingScrollY = scrollY;
       const localY = clampSplitScrollPosition(scrollY, els.scroller.scrollHeight, els.scroller.clientHeight);
       markRemoteScrollTarget(localY);
       els.scroller.scrollTop = localY;
-      state.channel?.post('notes-scroll', { scrollY });
+      state.channel?.post('notes-scroll', { scrollY, origin: 'navigator' });
     }
   });
 }

@@ -133,7 +133,7 @@ const state = {
   pdfFrameRefreshRaf: 0,
   pdfDirtyPageIndexes: new Set(),
   pdfNeedsFullRefresh: false,
-  pdfDeferredRefreshEffects: false,
+  pdfDeferredCardIds: null,
   pendingPdfAnnotationJump: null,
   pdfPendingJumpNotice: null,
   pdfPendingJumpNoticeTimer: 0,
@@ -1043,7 +1043,7 @@ async function loadDocument(docId) {
   state.pendingHighlightNavigatorJump = null;
   state.pdfDirtyPageIndexes.clear();
   state.pdfNeedsFullRefresh = false;
-  state.pdfDeferredRefreshEffects = false;
+  state.pdfDeferredCardIds = null;
   state.pendingPdfAnnotationJump = null;
   state.pendingQuickMarkJumpId = null;
   state.pendingSourceBookmarkJumpId = null;
@@ -1429,7 +1429,7 @@ function scheduleFrameScrollWork(doc = getFrameDoc()) {
     const prunedSideNotes = pruneDetachedPdfSideNotes(doc);
     if (prunedSideNotes && state.activeAnnotationId) syncJumpToNoteButton(doc);
     if (prunedSideNotes) requestSideNoteLayout(doc);
-    if (state.pdfDeferredRefreshEffects && state.currentDocument?.sourceType === 'pdf') {
+    if (state.pdfDeferredCardIds && state.currentDocument?.sourceType === 'pdf') {
       schedulePdfFrameRefresh(doc);
     }
   }, 160);
@@ -1492,7 +1492,6 @@ function scheduleHighlightOverview(doc = getFrameDoc()) {
 }
 
 function renderHighlightOverview(doc = getFrameDoc()) {
-  state.navigatorScrollSync?.invalidate();
   const overview = els.highlightOverview;
   if (!overview || !state.iframeLoaded || !doc || doc !== getFrameDoc()
     || (state.readingMode && !state.readingShowHighlights)) {
@@ -1502,6 +1501,9 @@ function renderHighlightOverview(doc = getFrameDoc()) {
   const entries = highlightOverviewEntries(doc);
   const scrollHeight = readerDocumentScrollHeight(doc);
   const clientHeight = Math.max(0, Number(doc.documentElement?.clientHeight) || Number(doc.defaultView?.innerHeight) || 0);
+  state.navigatorScrollSync?.updateSourceGeometry({
+    anchors: entries, scrollHeight, clientHeight: doc.defaultView.innerHeight
+  });
   if (!entries.length || scrollHeight <= clientHeight + 1) {
     hideHighlightOverview();
     return;
@@ -1691,7 +1693,6 @@ function handlePdfPageMetricsChange(doc) {
 
 function handlePdfPageReady(doc, event) {
   const phase = event.detail?.phase || 'shell';
-  scheduleHighlightOverview(doc);
   if (phase === 'all-pages') {
     state.pdfNeedsFullRefresh = true;
     schedulePdfFrameRefresh(doc);
@@ -1721,6 +1722,7 @@ function handlePdfPageReady(doc, event) {
   if (phase === 'evicted') {
     for (const annotation of state.annotations) {
       if (!annotationPdfPageIndexes(annotation).includes(pageIndex)) continue;
+      if (state.frameScrolling) (state.pdfDeferredCardIds ??= new Set()).add(annotation.id);
       clearRenderedAnnotation(doc, annotation.id);
       state.annotationResolution.set(annotation.id, buildAnnotationResolution(doc, annotation));
       const note = doc.querySelector(`.reader-side-note[data-annotation-id="${cssEscape(annotation.id)}"]`);
@@ -1974,42 +1976,39 @@ function flushPdfFrameRefresh(doc = getFrameDoc()) {
   if (!doc || doc !== getFrameDoc()) return;
   const dirtyPageIndexes = new Set(state.pdfDirtyPageIndexes);
   state.pdfDirtyPageIndexes.clear();
-  const deferNonessential = state.frameScrolling;
+  // An empty set still requests the idle pass for quick marks and split metrics.
+  if (state.frameScrolling) state.pdfDeferredCardIds ??= new Set();
   if (dirtyPageIndexes.size) {
-    renderAnnotationsForPdfPageIndexes(doc, dirtyPageIndexes, { deferNonessential });
+    renderAnnotationsForPdfPageIndexes(doc, dirtyPageIndexes, state.pdfDeferredCardIds);
   }
   if (state.pdfNeedsFullRefresh && !sideNoteEditingActive(doc)) {
     state.pdfNeedsFullRefresh = false;
-    state.pdfDeferredRefreshEffects = false;
     renderAnnotations();
     renderNoteList();
     retryPendingPdfAnnotationJump(getFrameDoc());
     return;
   }
-  if (deferNonessential) {
-    state.pdfDeferredRefreshEffects = true;
-  } else {
-    if (state.pdfDeferredRefreshEffects) {
-      state.pdfDeferredRefreshEffects = false;
+  if (!state.frameScrolling) {
+    const cardIds = state.pdfDeferredCardIds;
+    state.pdfDeferredCardIds = null;
+    if (cardIds?.size) {
       if (!sideNoteEditingActive(doc)) layoutSideNotes(doc);
-      renderNoteList();
+      renderNavigatorNoteCards([...cardIds], { reorder: false });
     }
-    state.pdfDeferredRefreshEffects = false;
     renderQuickMarks(doc);
     syncQuickMarkStack(doc);
     syncJumpToNoteButton(doc);
+    scheduleSplitNotesStateBroadcast(doc);
   }
   retryPendingPdfAnnotationJump(doc, dirtyPageIndexes);
   retryPendingHighlightNavigatorJump(doc);
   retryPendingQuickMarkJump(doc);
   retryPendingSourceBookmarkJump(doc);
-  scheduleSplitNotesStateBroadcast(doc);
 }
 
 function flushDeferredPdfFullRefresh(doc = getFrameDoc()) {
   if (!state.pdfNeedsFullRefresh || sideNoteEditingActive(doc)) return false;
   state.pdfNeedsFullRefresh = false;
-  state.pdfDeferredRefreshEffects = false;
   renderAnnotations();
   renderNoteList();
   return true;
@@ -3042,7 +3041,7 @@ function handleSplitNotesMessage(envelope) {
   }
   if (type === 'notes-scroll') {
     if (state.detachedNoteScrollTop != null) return;
-    applySplitNotesScroll(payload.scrollY, envelope.sentAt);
+    applySplitNotesScroll(payload.scrollY, envelope.sentAt, payload.origin === 'navigator');
     return;
   }
   if (type === 'activate-annotation') {
@@ -3248,7 +3247,7 @@ function broadcastSplitSourceScroll(doc = getFrameDoc()) {
   });
 }
 
-function applySplitNotesScroll(scrollY, sentAt = 0) {
+function applySplitNotesScroll(scrollY, sentAt = 0, fromNavigator = false) {
   if (Number(sentAt) && Number(sentAt) < state.splitLastLocalScrollSentAt) return;
   if (!state.iframeLoaded) return;
   const doc = getFrameDoc();
@@ -3265,9 +3264,9 @@ function applySplitNotesScroll(scrollY, sentAt = 0) {
     state.splitScrollRafView = null;
   }
   state.splitPendingScrollY = y;
-  if (splitScrollMotionReduced(view)) {
+  if (fromNavigator || splitScrollMotionReduced(view)) {
     cancelSplitRemoteScrollFollower();
-    if (Math.abs((view.scrollY || 0) - y) <= SPLIT_SCROLL_SETTLE_DISTANCE) return;
+    if (Math.abs((view.scrollY || 0) - y) <= (fromNavigator ? 0 : SPLIT_SCROLL_SETTLE_DISTANCE)) return;
     markSplitRemoteScrollTarget(y);
     view.scrollTo(view.scrollX, y);
     return;
@@ -5372,7 +5371,7 @@ function renderAnnotations() {
   const focusSnapshot = captureFrameNoteFocus(doc);
   state.pdfDirtyPageIndexes.clear();
   state.pdfNeedsFullRefresh = false;
-  state.pdfDeferredRefreshEffects = false;
+  state.pdfDeferredCardIds = null;
   const metrics = layoutMetrics(doc);
   const sideNotesVisible = sideNotesVisibleForMetrics(metrics);
   syncPinnedNoteChrome();
@@ -5481,7 +5480,7 @@ function restoreFrameNoteFocus(doc, snapshot) {
   target?.focus?.({ preventScroll: true });
 }
 
-function renderAnnotationsForPdfPageIndexes(doc, pageIndexes, options = {}) {
+function renderAnnotationsForPdfPageIndexes(doc, pageIndexes, deferredCardIds) {
   if (!state.iframeLoaded || state.currentDocument?.sourceType !== 'pdf') return;
   const targets = new Set([...pageIndexes].filter((index) => Number.isInteger(index) && index >= 0));
   if (!targets.size) return;
@@ -5509,18 +5508,13 @@ function renderAnnotationsForPdfPageIndexes(doc, pageIndexes, options = {}) {
     }
     if (sideNotesVisible && annotationHasSideNote(annotation)) upsertSideNoteForAnnotation(doc, annotation);
   }
-  if (sideNotesVisible && !options.deferNonessential) {
-    requestSideNoteLayout(doc);
-  } else if (sideNotesVisible) {
-    state.pdfDeferredRefreshEffects = true;
-  }
-  if (!options.deferNonessential) {
-    renderNavigatorNoteCards(annotations.map((annotation) => annotation.id));
+  if (deferredCardIds) {
+    for (const annotation of annotations) deferredCardIds.add(annotation.id);
   } else {
-    state.pdfDeferredRefreshEffects = true;
+    if (sideNotesVisible) requestSideNoteLayout(doc);
+    renderNavigatorNoteCards(annotations.map((annotation) => annotation.id), { reorder: false });
   }
   scheduleHighlightOverview(doc);
-  scheduleSplitNotesStateBroadcast(doc);
 }
 
 function buildAnnotationResolution(doc, annotation) {
@@ -8547,15 +8541,15 @@ function installNavigatorScrollSync() {
     scroller: els.noteList,
     isEnabled: () => state.iframeLoaded && !state.lifecycleSuspended && !state.readingMode
       && !state.splitNotesActive && !els.rightPanel.classList.contains('is-collapsed'),
-    getSourceState: () => {
+    getSourceTop: () => getFrameDoc().defaultView.scrollY,
+    getSourceGeometry: () => {
       const doc = state.iframeLoaded ? getFrameDoc() : null;
       return doc?.defaultView ? {
-        scrollTop: doc.defaultView.scrollY,
+        anchors: highlightOverviewEntries(doc),
         scrollHeight: readerDocumentScrollHeight(doc),
         clientHeight: doc.defaultView.innerHeight
       } : null;
     },
-    getAnchors: () => highlightOverviewEntries(getFrameDoc()),
     onNavigateStart: () => {
       cancelSplitRemoteScrollFollower();
       clearSplitRemoteScrollTarget();
@@ -9977,7 +9971,7 @@ function createNavigatorHighlightCard(entry) {
   return card;
 }
 
-function renderNavigatorNoteCards(annotationIds) {
+function renderNavigatorNoteCards(annotationIds, { reorder = true } = {}) {
   if (!els.noteList || !state.annotations.length) return;
   const ids = [...new Set(annotationIds || [])].filter(Boolean);
   if (!ids.length) return;
@@ -9996,7 +9990,8 @@ function renderNavigatorNoteCards(annotationIds) {
     if (existing.querySelector('.note-card-title.is-editing')) continue;
     existing.replaceWith(createNavigatorNoteCard(annotation));
   }
-  reorderNavigatorNoteCards();
+  // PDF page readiness changes resolution, never the page/ratio sort keys.
+  if (reorder) reorderNavigatorNoteCards();
   requestNavigatorInkPreviewRedraw();
 }
 
