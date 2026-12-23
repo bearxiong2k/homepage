@@ -1,6 +1,6 @@
 import { APP_VERSION, APP_VERSION_LABEL } from './app-version.js';
 import { marginaliaPerformanceTrace } from './performance-trace.js';
-import { checkNetworkAppVersion, currentStorageMode, registerServiceWorker, setAppWindowTitle, updateAppFromNetwork, urlWithStorage } from './runtime.js';
+import { checkNetworkAppVersion, currentStorageMode, registerServiceWorker, updateAppFromNetwork, urlWithStorage } from './runtime.js';
 import { createStorageAdapter, DEFAULT_LIBRARY_TITLE } from './storage-adapter.js';
 import { packageSaveNotice, savePackage } from './package-save.js';
 import {
@@ -68,7 +68,6 @@ init().catch((error) => {
 });
 
 async function init() {
-  setAppWindowTitle('Library');
   syncAppUpdateUi();
   openReaderLink.href = urlWithStorage('reader.html', {}, storageMode);
   importHtmlBtn?.addEventListener('click', () => startHtmlImport());

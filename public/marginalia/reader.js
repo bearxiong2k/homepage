@@ -78,6 +78,7 @@ const PDF_LINKED_POSITION_RATIO_RANGE = 1_000;
 const state = {
   documents: [],
   currentDocument: null,
+  documentTitle: '',
   docId: null,
   storageMode: storage.mode,
   annotations: [],
@@ -347,7 +348,6 @@ init().catch((error) => {
 });
 
 async function init() {
-  setAppWindowTitle('Reader');
   if (els.appVersion) {
     els.appVersion.textContent = APP_VERSION_SHORT;
     els.appVersion.title = APP_VERSION_LABEL;
@@ -994,12 +994,17 @@ function readerUrlForDoc(docId) {
 }
 
 async function syncReaderWindowTitle(currentDocument) {
-  setAppWindowTitle(currentDocument?.title || currentDocument?.id || 'Reader');
+  state.documentTitle = String(currentDocument?.title || '').trim() || currentDocument?.id || '';
+  setAppWindowTitle(state.documentTitle || 'Reader');
   if (!currentDocument) return;
   const library = await storage.getCurrentLibraryContext?.();
   if (state.currentDocument !== currentDocument) return;
   const entry = library?.entries?.find((item) => item.docId === currentDocument.id);
-  if (entry?.title) setAppWindowTitle(entry.title);
+  const entryTitle = String(entry?.title || '').trim();
+  if (!entryTitle || entryTitle === state.documentTitle) return;
+  state.documentTitle = entryTitle;
+  setAppWindowTitle(entryTitle);
+  if (state.splitNotesActive) scheduleSplitNotesStateBroadcast();
 }
 
 async function loadDocument(docId) {
@@ -3385,7 +3390,7 @@ function buildSplitNotesSourceState(doc = state.iframeLoaded ? getFrameDoc() : n
     : 0;
   return {
     docId: state.docId,
-    documentTitle: state.currentDocument?.title || state.docId || '',
+    documentTitle: state.documentTitle,
     sourceType: state.currentDocument?.sourceType || 'html',
     activeAnnotationId: state.activeAnnotationId || null,
     pinnedAnnotationId: state.pinnedAnnotationId || null,

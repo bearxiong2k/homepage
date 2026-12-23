@@ -125,7 +125,6 @@ const els = {
 init();
 
 function init() {
-  setAppWindowTitle('Split Notes');
   if (!docId || !sessionId) {
     setStatus('Open split notes from the reader window.', true);
     renderEmptyState('Open split notes from the reader window.');
